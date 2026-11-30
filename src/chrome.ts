@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 
 export const FLOW_URL = "https://flow.google.com/";
+export const FLOW_MUSIC_URL = process.env.FLOW_MCP_MUSIC_URL ?? "https://flow.google.com/music";
 // Flow's buttons are found by their English names ("Start generation", "Download"...), so Flow has to show in English
 // whatever language the Google account uses. `hl=en` on the address does that: `hl=es` turned every label Spanish on
 // an English account (2026-10-13), the choice holds through Flow's in-app navigation, and the browser's own language
@@ -15,6 +16,7 @@ export const inEnglish = (url: string): string => {
   return u.toString();
 };
 const FLOW_HOSTS = /^https:\/\/(flow\.google\.com|labs\.google\/fx)/;
+const MUSIC_HOSTS = /^https:\/\/(flow\.google\.com\/music|flowmusic\.(google|app)|labs\.google\/fx\/tools\/music)/;
 export const HOME_DIR = process.env.FLOW_MCP_HOME ?? join(homedir(), ".flow-mcp");
 export const PROFILE_DIR = join(HOME_DIR, "chrome-profile");
 export const CDP_PORT = Number(process.env.FLOW_MCP_CDP_PORT ?? 9333);
@@ -82,13 +84,29 @@ export async function getFlowPage(): Promise<Page> {
   const b = await getBrowser();
   const context = b.contexts()[0];
   if (!context) throw new Error("Chrome has no browser context; restart the Flow Chrome window.");
-  const existing = context.pages().find((p) => FLOW_HOSTS.test(p.url()));
+  const existing = context.pages().find((p) => FLOW_HOSTS.test(p.url()) && !MUSIC_HOSTS.test(p.url()));
   if (existing) {
     await ensureEnglish(existing);
     return existing;
   }
   const page = await context.newPage();
   await page.goto(inEnglish(FLOW_URL), { waitUntil: "domcontentloaded" });
+  await ensureEnglish(page);
+  return page;
+}
+
+// Opens or reuses a dedicated tab for Google Flow Music so music sessions never disturb an open video project.
+export async function getMusicPage(): Promise<Page> {
+  const b = await getBrowser();
+  const context = b.contexts()[0];
+  if (!context) throw new Error("Chrome has no browser context; restart the Flow Chrome window.");
+  const existing = context.pages().find((p) => MUSIC_HOSTS.test(p.url()));
+  if (existing) {
+    await ensureEnglish(existing);
+    return existing;
+  }
+  const page = await context.newPage();
+  await page.goto(inEnglish(FLOW_MUSIC_URL), { waitUntil: "domcontentloaded" });
   await ensureEnglish(page);
   return page;
 }

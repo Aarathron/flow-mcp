@@ -48,6 +48,9 @@ input[type=text],input[type=number],select,textarea{width:100%;font:500 17px var
 select{background-image:linear-gradient(45deg,transparent 50%,var(--dim) 50%),linear-gradient(135deg,var(--dim) 50%,transparent 50%);background-position:calc(100% - 20px) 50%,calc(100% - 13px) 50%;background-size:7px 7px;background-repeat:no-repeat;padding-right:38px}
 textarea{min-height:96px;resize:vertical;line-height:1.4}
 input:focus,select:focus,textarea:focus{border-color:var(--tally)}
+input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-visible{outline:2px solid var(--tally);outline-offset:2px}
+fieldset.regionbox{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:8px}
+fieldset.regionbox legend{font:700 13px var(--mono);color:var(--dim);text-transform:uppercase;letter-spacing:.08em;padding:0 6px}
 .seg{display:flex;flex-wrap:wrap;gap:6px}
 .seg button{flex:1 1 0;min-width:0;min-height:42px;padding:0 10px;font:700 16px var(--mono);color:var(--bone);background:var(--ink);border:2px solid var(--line);border-radius:10px;cursor:pointer}
 .seg button.on{background:var(--bone);color:var(--ink);border-color:var(--bone)}
@@ -178,6 +181,13 @@ audio{width:100%;margin-top:8px;filter:invert(1) hue-rotate(180deg)}
     <h1>Flow <span>Studio</span></h1>
     <div class="status" id="status"><span class="pill"><i class="tally"></i>Connecting…</span></div>
   </header>
+  <div class="card" style="padding:8px 12px;margin-bottom:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+    <label for="projSelect" class="empty" style="font:700 13px var(--mono);text-transform:uppercase;letter-spacing:.08em">Flow project</label>
+    <select id="projSelect" style="flex:1 1 220px;min-width:160px;padding:7px 34px 7px 10px;font-size:max(1rem,1em)"><option value="">Click Load to switch projects…</option></select>
+    <button type="button" class="btn small ghost" id="projLoad">Load</button>
+    <button type="button" class="btn small" id="projOpen" disabled>Switch</button>
+    <button type="button" class="btn small ghost" id="projNew">+ New</button>
+  </div>
   <div id="offline"></div>
   <div id="hint"></div>
 
@@ -186,7 +196,8 @@ audio{width:100%;margin-top:8px;filter:invert(1) hue-rotate(180deg)}
     <button data-tab="frames">Frames<small>still images</small></button>
     <button data-tab="shots">Shots<small>video clips</small></button>
     <button data-tab="narrate">Voice<small>narration</small></button>
-    <button data-tab="restyle">Restyle<small>edit a clip</small></button>
+    <button data-tab="music">Music<small>tracks &amp; stems</small></button>
+    <button data-tab="restyle">Restyle<small>edit &amp; lasso</small></button>
     <button data-tab="cut">Cut<small>assemble film</small></button>
     <button data-tab="captions">Captions<small>words on screen</small></button>
     <button data-tab="library">Library<small>in Flow</small></button>
@@ -246,6 +257,12 @@ audio{width:100%;margin-top:8px;filter:invert(1) hue-rotate(180deg)}
         <p class="lede">Video clips. Give a shot a first and last frame and Flow animates between them; chain a shot onto the one before it for a continuous move. Flow charges by length — the estimate is live at the bottom.</p>
         <div class="card">
           <label class="f">Project folder</label><input type="text" id="s_project" placeholder="MyFilm">
+          <label class="f">Engine</label><div class="seg" data-seg="s_engine"></div>
+          <div class="phrase" id="s_engineNote"></div>
+          <div id="s_agentInstrWrap" hidden>
+            <label class="f">Flow Agent direction (optional, or use alone without shots below)</label>
+            <textarea id="s_agentInstr" style="min-height:80px" placeholder="Generate a 3-shot sequence with matching golden-hour lighting, or describe a batch edit…"></textarea>
+          </div>
           <label class="f">Model</label><select id="s_model"></select>
           <div class="grid2">
             <div><label class="f">Frame</label><div class="seg" data-seg="s_aspect"></div></div>
@@ -253,7 +270,7 @@ audio{width:100%;margin-top:8px;filter:invert(1) hue-rotate(180deg)}
           </div>
           <div class="grid2">
             <div><label class="f">Generate at · 720p is Flow's max</label><div class="seg" data-seg="s_resolution"></div></div>
-            <div><label class="f">Download size · upscale is free</label><div class="seg" data-seg="s_quality"></div></div>
+            <div><label class="f">Download format · 4K needs Ultra</label><div class="seg" data-seg="s_quality"></div></div>
           </div>
           <div class="grid2">
             <div><label class="f">Takes per shot</label><div class="seg" data-seg="s_variants"></div></div>
@@ -263,6 +280,40 @@ audio{width:100%;margin-top:8px;filter:invert(1) hue-rotate(180deg)}
         <h2 style="margin-top:18px">Shots <small id="s_count"></small></h2>
         <div id="s_scenes"></div>
         <button class="btn ghost add" data-add="shots">+ Add shot</button>
+
+        <h2 style="margin-top:18px">Scene Builder <small>Add to scene · Extend · Jump To</small></h2>
+        <p class="lede">Drive Flow's native Scene Builder timeline: group existing clips into a scene, <b>Extend</b> a clip seamlessly, or use <b>Jump To</b> to generate a narrative bridge transition. Extend and Jump To spend credits without an upfront quote.</p>
+        <div class="card">
+          <div class="grid2">
+            <div><label class="f">Local output folder</label><input type="text" id="sb_project" placeholder="MyFilm"></div>
+            <div>
+              <label class="f">Action</label>
+              <select id="sb_action">
+                <option value="create">Create scene from clips (free)</option>
+                <option value="add_clips">Add clips to existing scene (free)</option>
+                <option value="extend">Extend clip or scene (spends credits)</option>
+                <option value="jump_to">Jump To transition / next shot (spends credits)</option>
+                <option value="download">Download stitched scene MP4 (free)</option>
+              </select>
+            </div>
+          </div>
+          <label class="f">Scene name (existing scene, or name for a new one)</label>
+          <input type="text" id="sb_scene" placeholder="Act 1">
+          <label class="f">Clip(s) in Flow (comma-separated titles, or load &amp; pick)</label>
+          <div class="rowbtns" style="margin-top:0"><button type="button" class="btn small ghost" id="sb_load">Load clips &amp; scenes from Flow</button></div>
+          <div class="grid2" style="margin-top:8px">
+            <div><select id="sb_pick"></select></div>
+            <div><button type="button" class="btn small ghost" id="sb_addclip" style="width:100%">+ Append selected clip</button></div>
+          </div>
+          <input type="text" id="sb_clips" style="margin-top:8px" placeholder="MyFilm-scene-01, MyFilm-scene-02">
+          <div id="sb_promptWrap" hidden>
+            <label class="f">Extend / Jump To prompt</label>
+            <textarea id="sb_prompt" style="min-height:86px" placeholder="The camera continues pushing forward as she opens the door into the sunlit courtyard…"></textarea>
+          </div>
+          <label class="check"><input type="checkbox" id="sb_dl" checked>Download stitched scene MP4 when done</label>
+          <div class="rowbtns"><button type="button" class="btn" id="sb_go">Run Scene Builder</button></div>
+          <p class="empty" id="sb_info" role="status" aria-live="polite" style="margin-top:12px"></p>
+        </div>
 
         <h2 style="margin-top:18px">Carry on from a clip you already made</h2>
         <p class="lede">Picks up on the real last frame of a finished clip, so the two play as one unbroken take with no visible cut. Flow makes you choose one of two things: an <b>exact</b> join, where the person's look comes from that frame itself, or a <b>locked character</b>, where the face stays put but the opening frame is only close. It cannot do both at once.</p>
@@ -313,19 +364,108 @@ audio{width:100%;margin-top:8px;filter:invert(1) hue-rotate(180deg)}
         <div class="card"><div id="n_takes"><p class="empty">No narrations saved yet.</p></div></div>
       </section>
 
+      <!-- MUSIC -->
+      <section class="panel" data-panel="music">
+        <div class="step">Flow Music</div>
+        <h2>Music <small>Lyria · stems</small></h2>
+        <p class="lede">Generate custom background scores or songs in <b>Google Flow Music</b>, download them straight into your project folder, and split tracks into separate stems (vocals, drums, bass, instruments) to mix in Cut.</p>
+        <div class="card">
+          <label class="f">Project folder</label><input type="text" id="m_project" placeholder="MyFilm">
+          <label class="f">Music prompt (genre, mood, instruments, tempo)</label>
+          <textarea id="m_prompt" style="min-height:92px" placeholder="Warm acoustic indie soundtrack, fingerpicked guitar, soft cello swells, 92 bpm, hopeful cinematic feel"></textarea>
+          <label class="f">Lyrics (optional)</label>
+          <textarea id="m_lyrics" style="min-height:70px" placeholder="Leave blank for instrumental or auto lyrics…"></textarea>
+          <div class="grid2">
+            <div>
+              <label class="f">Format</label>
+              <select id="m_format"><option value="mp3">MP3</option><option value="wav">WAV (lossless)</option><option value="m4a">M4A</option></select>
+            </div>
+            <div>
+              <label class="f">Revise existing track (optional title)</label>
+              <input type="text" id="m_revise" placeholder="Leave blank for a new track">
+            </div>
+          </div>
+          <label class="check"><input type="checkbox" id="m_inst" checked>Instrumental only (no vocals)</label>
+          <label class="check"><input type="checkbox" id="m_split">Also run Stem Split (downloads vocals, drums, bass, other)</label>
+          <div class="rowbtns"><button type="button" class="btn" id="m_go">Generate track</button></div>
+          <div id="m_out" role="status" aria-live="polite" style="margin-top:14px"></div>
+        </div>
+        <h2 style="margin-top:18px">Stem Split <small>existing Flow Music track</small></h2>
+        <div class="card">
+          <div class="rowbtns" style="margin-top:0"><button type="button" class="btn small ghost" id="m_load">Load tracks from Flow Music</button></div>
+          <label class="f" for="m_track">Track to split</label>
+          <select id="m_track"></select>
+          <div class="rowbtns"><button type="button" class="btn small" id="m_stemsGo">Split &amp; download stems (WAV)</button></div>
+          <div id="m_stemsOut" role="status" aria-live="polite" style="margin-top:12px"></div>
+        </div>
+      </section>
+
       <!-- RESTYLE -->
       <section class="panel" data-panel="restyle">
-        <div class="step">Optional</div>
-        <h2>Restyle</h2>
-        <p class="lede">Change an existing clip without reshooting it: relight it, change the weather or time of day, remove or restyle something. Flow shows no price before an edit, and a 4-second clip cost 20 credits when measured.</p>
+        <div class="step">Precision Edit</div>
+        <h2>Restyle, Insert &amp; Lasso</h2>
+        <p class="lede">Edit an existing video clip (restyle, insert or remove objects, optionally inside a Lasso region) or precision-edit a still image with Nano Banana Edit (free). Video edits show no price beforehand (~20 credits for 4 s).</p>
         <div class="card">
+          <h2 style="font-size:24px;margin-bottom:8px">Video edit <small>restyle · insert · remove</small></h2>
           <label class="f">Project folder for the result</label><input type="text" id="e_project" placeholder="MyFilm">
+          <div class="grid2">
+            <div>
+              <label class="f">Mode</label>
+              <select id="e_mode"><option value="restyle">Restyle whole clip</option><option value="insert">Insert object / subject</option><option value="remove">Remove object</option></select>
+            </div>
+            <div>
+              <label class="f">Download quality</label>
+              <select id="e_quality"><option value="original">720p Original</option><option value="1080p">1080p Upscaled</option><option value="4k">4K Upscaled (Ultra)</option><option value="gif">270p Animated GIF</option></select>
+            </div>
+          </div>
           <label class="f">Clip to change</label>
           <div class="rowbtns" style="margin-top:0"><button class="btn small ghost" id="e_load">Load clips from Flow</button></div>
           <select id="e_asset" style="margin-top:10px"></select>
-          <label class="f">What to change</label><textarea id="e_change" style="min-height:100px" placeholder="Change the time of day to a golden hour sunset with long shadows"></textarea>
-          <div class="rowbtns"><button class="btn" id="e_go">Restyle clip</button></div>
-          <p class="empty" id="e_info" style="margin-top:12px"></p>
+          <label class="f">What to change, insert, or remove</label><textarea id="e_change" style="min-height:90px" placeholder="Change the time of day to a golden hour sunset with long shadows"></textarea>
+          <label class="f">Reference image to insert (optional)</label>
+          <div class="slots"><div class="slot" data-slot="editref" data-i="0"></div></div>
+          <label class="check"><input type="checkbox" id="e_useRegion">Select a Lasso region (% of frame)</label>
+          <fieldset id="e_regionWrap" class="regionbox" hidden>
+            <legend>Video Lasso region (% of frame)</legend>
+            <div class="grid2">
+              <div><label class="f" for="e_rx">Left %</label><input type="number" id="e_rx" min="0" max="95" value="25"></div>
+              <div><label class="f" for="e_ry">Top %</label><input type="number" id="e_ry" min="0" max="95" value="25"></div>
+              <div><label class="f" for="e_rw">Width %</label><input type="number" id="e_rw" min="5" max="100" value="50"></div>
+              <div><label class="f" for="e_rh">Height %</label><input type="number" id="e_rh" min="5" max="100" value="50"></div>
+            </div>
+          </fieldset>
+          <div class="rowbtns"><button type="button" class="btn" id="e_go">Edit video clip</button></div>
+          <p class="empty" id="e_info" role="status" aria-live="polite" style="margin-top:12px"></p>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <h2 style="font-size:24px;margin-bottom:8px">Image edit &amp; Lasso <small>free · Nano Banana</small></h2>
+          <div class="grid2">
+            <div>
+              <label class="f" for="ie_mode">Mode</label>
+              <select id="ie_mode"><option value="edit">Edit image</option><option value="inpaint">Inpaint Lasso region</option><option value="insert">Insert object</option><option value="remove">Remove object</option></select>
+            </div>
+            <div>
+              <label class="f" for="ie_quality">Download quality</label>
+              <select id="ie_quality"><option value="original">1K Original</option><option value="2k">2K Upscaled</option><option value="4k">4K Upscaled (Ultra)</option></select>
+            </div>
+          </div>
+          <label class="f">Image to edit (from Flow or upload)</label>
+          <div class="slots"><div class="slot" data-slot="imgedit" data-i="0"></div></div>
+          <label class="f" for="ie_prompt">What to edit, inpaint, insert, or remove</label>
+          <textarea id="ie_prompt" style="min-height:86px" placeholder="Replace the coffee mug with a matte black thermos, keep lighting identical"></textarea>
+          <label class="check"><input type="checkbox" id="ie_useRegion">Select a Lasso region (% of image)</label>
+          <fieldset id="ie_regionWrap" class="regionbox" hidden>
+            <legend>Image Lasso region (% of image)</legend>
+            <div class="grid2">
+              <div><label class="f" for="ie_rx">Left %</label><input type="number" id="ie_rx" min="0" max="95" value="25"></div>
+              <div><label class="f" for="ie_ry">Top %</label><input type="number" id="ie_ry" min="0" max="95" value="25"></div>
+              <div><label class="f" for="ie_rw">Width %</label><input type="number" id="ie_rw" min="5" max="100" value="50"></div>
+              <div><label class="f" for="ie_rh">Height %</label><input type="number" id="ie_rh" min="5" max="100" value="50"></div>
+            </div>
+          </fieldset>
+          <div class="rowbtns"><button type="button" class="btn" id="ie_go">Edit image</button></div>
+          <p class="empty" id="ie_info" role="status" aria-live="polite" style="margin-top:12px"></p>
         </div>
       </section>
 
@@ -400,7 +540,7 @@ audio{width:100%;margin-top:8px;filter:invert(1) hue-rotate(180deg)}
         <p class="lede">Everything already in the open Flow project. Download anything without regenerating it — the 1080p and 2K upscales are free.</p>
         <div class="card">
           <label class="f">Save into project folder</label><input type="text" id="l_project" placeholder="MyFilm">
-          <div class="rowbtns"><button class="btn small" id="l_load">Load library</button><button class="btn small" id="l_dl" disabled>Download selected</button><button class="btn small ghost" id="l_dlhd" disabled>…in 1080p / 2K</button><button class="btn small ghost" id="l_trash" disabled style="border-color:var(--bad);color:var(--bad)">Move to Flow's Trash</button></div>
+          <div class="rowbtns"><button class="btn small" id="l_load">Load library</button><button class="btn small" id="l_dl" disabled>Original</button><button class="btn small ghost" id="l_dlhd" disabled>1080p / 2K</button><button class="btn small ghost" id="l_dl4k" disabled>4K (Ultra)</button><button class="btn small ghost" id="l_dlgif" disabled>GIF</button><button class="btn small ghost" id="l_trash" disabled style="border-color:var(--bad);color:var(--bad)">Move to Flow's Trash</button></div>
           <p class="empty" style="margin-top:6px">This removes things from your Flow project, not from <span data-place="computer">this Mac</span> — your downloaded files stay put. Flow keeps them in its Trash, where you can restore them.</p>
           <div class="lib" id="l_list"></div>
         </div>
@@ -454,19 +594,23 @@ const guard = () => { if (!LIVE) { toast("Not connected — start Flow Studio fi
 // then 6 a second; 360p a third of that. Quotes read from Flow's own settings popover.
 const omni12 = (res, d) => (res === "360p" ? (d <= 10 ? d : 10 + 2 * (d - 10)) : d <= 10 ? 3 * d : 30 + 6 * (d - 10));
 const VIDEO_COST = { "Omni 1.2 Flash": omni12, "Omni 1.1 Flash": { "360p": { 4: 4, 6: 5, 8: 6, 10: 7 }, "720p": { 4: 7, 6: 10, 8: 12, 10: 15 } }, "Veo 3.1 - Lite": 10, "Veo 3.1 - Fast": 20, "Veo 3.1 - Quality": 100 };
-const blank = () => ({ prompt: "", technique: "", chain: false, match: false, first: null, last: null, refs: [] });
+const blank = () => ({ prompt: "", technique: "", camera_control: "", chain: false, match: false, first: null, last: null, refs: [] });
 const DEFAULTS = {
   tab: "cast",
   frames: { project: "MyFilm", aspect: "16:9", variants: 1, engine: "exact", scenes: [blank()] },
-  shots: { project: "MyFilm", model: "Omni 1.2 Flash", aspect: "16:9", duration: 8, resolution: "720p", variants: 1, quality: "original", max: 25, scenes: [blank()] },
+  shots: { project: "MyFilm", engine: "exact", agentInstr: "", model: "Omni 1.2 Flash", aspect: "16:9", duration: 8, resolution: "720p", variants: 1, quality: "original", max: 25, scenes: [blank()] },
   narrate: { project: "MyFilm", engine: "kokoro", kokoroVoice: "am_michael", speed: 100, geminiVoice: "Charon", text: "", style: "" },
+  music: { project: "MyFilm" },
   cut: { project: "MyFilm", music: null, voiceover: null, hold: true, clips: [] },
   captions: { video: null, style: "bold", position: "bottom", size: 100, colors: {}, text: "" },
 };
 const S = Object.assign(structuredClone(DEFAULTS), JSON.parse(localStorage.getItem("flow-studio-v2") || "{}"));
+S.shots.engine ??= "exact";
+S.shots.agentInstr ??= "";
+S.music ??= { project: S.shots.project || "MyFilm" };
 const save = () => localStorage.setItem("flow-studio-v2", JSON.stringify(S));
 if (!["kokoro", "gemini"].includes(S.narrate.engine)) S.narrate.engine = "kokoro"; // the computer-voice engine is gone
-let TECH = [], VOICES = { kokoro: [], gemini: [] }, CAST = [], LIB = [], GAL = [], castImage = null, pickTarget = null, busy = false;
+let TECH = [], CAMS = [], VOICES = { kokoro: [], gemini: [] }, CAST = [], LIB = [], GAL = [], PROJECTS = [], castImage = null, editRefImage = null, imgEditTarget = null, pickTarget = null, busy = false;
 
 /* ---------- tabs ---------- */
 function showTab(name) {
@@ -494,10 +638,11 @@ const SEGS = {
   f_aspect: { get: () => S.frames.aspect, set: (v) => (S.frames.aspect = v), opts: ["16:9", "9:16", "1:1", "4:3", "3:4"] },
   f_variants: { get: () => S.frames.variants, set: (v) => (S.frames.variants = +v), opts: [1, 2, 3, 4] },
   f_engine: { get: () => S.frames.engine, set: (v) => (S.frames.engine = v), opts: ["exact", "agent"], labels: { exact: "One by one", agent: "Flow agent · all at once" } },
+  s_engine: { get: () => S.shots.engine, set: (v) => (S.shots.engine = v), opts: ["exact", "agent"], labels: { exact: "One by one", agent: "Flow Agent · multi-clip" } },
   s_aspect: { get: () => S.shots.aspect, set: (v) => (S.shots.aspect = v), opts: ["16:9", "9:16"] },
   s_duration: { get: () => S.shots.duration, set: (v) => (S.shots.duration = +v), get opts() { return durations(); } },
   s_resolution: { get: () => S.shots.resolution, set: (v) => (S.shots.resolution = v), opts: ["360p", "720p"] },
-  s_quality: { get: () => S.shots.quality, set: (v) => (S.shots.quality = v), opts: ["original", "upscaled"], labels: { original: "720p", upscaled: "1080p" } },
+  s_quality: { get: () => (S.shots.quality === "upscaled" ? "1080p" : S.shots.quality), set: (v) => (S.shots.quality = v), opts: ["original", "1080p", "4k", "gif"], labels: { original: "720p", "1080p": "1080p", "4k": "4K Ultra", gif: "GIF" } },
   s_variants: { get: () => S.shots.variants, set: (v) => (S.shots.variants = +v), opts: [1, 2, 3, 4] },
   cap_pos: { get: () => (typeof S.captions.position === "string" ? S.captions.position : ""), set: (v) => { S.captions.position = v; capPreviewSoon(); }, opts: ["bottom", "middle", "top"], labels: { bottom: "Bottom", middle: "Middle", top: "Top" } },
   cap_letters: { get: () => capLetters(S.captions.style), set: (v) => { (S.captions.letters ??= {})[S.captions.style] = v; capPreviewSoon(); }, opts: ["as_said", "capitals", "lowercase"], labels: { as_said: "Normal", capitals: "CAPS", lowercase: "lower" } },
@@ -528,6 +673,8 @@ function slotHtml(kind, i, val, label) {
 function setSlot(kind, idx, val) {
   if (kind === "capvideo") return void setCapVideo(val);
   if (kind === "cast") castImage = val;
+  else if (kind === "editref") editRefImage = val;
+  else if (kind === "imgedit") imgEditTarget = val;
   else if (kind === "music" || kind === "voiceover") S.cut[kind] = val;
   else if (kind === "clip") { (S.cut.clips ??= []); if (val) S.cut.clips.push(val); }
   else if (kind.startsWith("ref")) { const [, group, i, j] = kind.split(":"); const sc = S[group].scenes[+i]; val ? (sc.refs[+j] = val) : sc.refs.splice(+j, 1); }
@@ -557,11 +704,11 @@ async function openPicker(audioOnly) {
   $("#picker h2").textContent = "Pick from Flow"; $("#picker p.empty").textContent = "Media already in the open Flow project.";
   $("#pickList").innerHTML = `<p class="empty">Reading your Flow project…</p>`; picker.showModal();
   if (audioOnly) {
-    $("#picker h2").textContent = "Pick a narration"; $("#picker p.empty").textContent = `Narrations saved on ${PLACE.computer}. To use music, upload it instead.`;
+    $("#picker h2").textContent = "Pick saved audio"; $("#picker p.empty").textContent = `Narrations, Flow Music tracks and stems saved on ${PLACE.computer}.`;
     try {
       const { projects } = await api("outputs");
       const takes = projects.flatMap((p) => p.files.filter((f) => f.kind === "audio").map((f) => ({ path: f.path, name: `${p.name} / ${f.name}`, mtime: f.mtime }))).sort((a, b) => b.mtime - a.mtime);
-      $("#pickList").innerHTML = takes.map((t) => `<button data-audio="${esc(t.path)}" data-name="${esc(t.name)}"><span>${esc(t.name)}</span><em>audio</em></button>`).join("") || `<p class="empty">No narrations saved yet — record one in the Voice tab.</p>`;
+      $("#pickList").innerHTML = takes.map((t) => `<button data-audio="${esc(t.path)}" data-name="${esc(t.name)}"><span>${esc(t.name)}</span><em>audio</em></button>`).join("") || `<p class="empty">No saved audio yet — record one in Voice or generate a track in Music.</p>`;
     } catch (err) { $("#pickList").innerHTML = `<p class="empty" style="color:var(--bad)">${esc(err.message)}</p>`; }
     return;
   }
@@ -633,6 +780,7 @@ function sceneCards(group) {
       <label class="f">Film technique</label>
       <select data-k="technique"><option value="">None</option>${Object.entries(cats).map(([c, l]) => `<optgroup label="${l}">${TECH.filter((x) => x.category === c).map((x) => `<option value="${x.id}" ${x.id === sc.technique ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</optgroup>`).join("")}</select>
       ${t ? `<div class="phrase">${t.needs ? `<b>Needs: ${esc(t.needs)}.</b> ` : ""}Adds: “${esc(t.phrase)}”</div>` : ""}
+      ${video ? `<label class="f">Native Camera Control (Flow UI)</label><select data-k="camera_control"><option value="">None</option>${CAMS.map((c) => `<option value="${esc(c.id)}" ${c.id === sc.camera_control ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>` : ""}
       ${video ? `<label class="f">Frames (first → last)</label><div class="slots">${sc.chain ? `<div class="slot" style="cursor:default"><span class="tag">↳ last frame of shot ${i}</span></div>` : slotHtml(`first:${group}:${i}`, i, sc.first, "First frame")}${slotHtml(`last:${group}:${i}`, i, sc.last, "Last frame")}</div>` : ""}
       <label class="f">References (character, product — max 3)</label>
       <div class="slots">${sc.refs.map((r, j) => slotHtml(`ref:${group}:${i}:${j}`, `${i}:${j}`, r, "")).join("")}${sc.refs.length < 3 ? slotHtml(`ref:${group}:${i}:${sc.refs.length}`, `${i}:${sc.refs.length}`, null, "Reference") : ""}</div>
@@ -649,7 +797,13 @@ function renderScenes() {
   $("#f_engineNote").textContent = S.frames.engine === "agent"
     ? "Flow's agent renders every frame at once (about a minute for 30) and rewrites each prompt itself. No references, no frame matching."
     : "Each frame runs on its own with your exact prompt, references and matching — about a minute each.";
+  $("#s_engineNote").textContent = S.shots.engine === "agent"
+    ? "Flow Agent handles multi-clip video generation or conversational batch directions in one session (no upfront credit quote — confirms before running)."
+    : "Each shot runs on its own with exact settings, first/last frames, native Camera Controls and max_credits guard.";
+  $("#s_agentInstrWrap").hidden = S.shots.engine !== "agent";
+  if ($("#s_agentInstr") && $("#s_agentInstr").value !== (S.shots.agentInstr ?? "")) $("#s_agentInstr").value = S.shots.agentInstr ?? "";
 }
+$("#s_agentInstr").addEventListener("input", () => { S.shots.agentInstr = $("#s_agentInstr").value; save(); estimate(); });
 document.addEventListener("input", (e) => {
   const k = e.target.dataset.k; if (!k) return;
   const card = e.target.closest(".scene"); if (!card) return;
@@ -751,7 +905,144 @@ $("#n_out").addEventListener("click", (e) => {
   save(); renderAll(); showTab("cut"); toast("Narration loaded into Cut");
 });
 
-/* ---------- restyle ---------- */
+/* ---------- Flow project switcher ---------- */
+$("#projLoad").onclick = async () => {
+  if (!guard()) return;
+  const b = $("#projLoad"); b.disabled = true; b.textContent = "Loading…";
+  try {
+    PROJECTS = await api("projects");
+    $("#projSelect").innerHTML = PROJECTS.map((p) => `<option value="${esc(p.id)}" ${p.current ? "selected" : ""}>${esc(p.title)}${p.current ? " (open)" : ""}</option>`).join("") || `<option value="">No projects found</option>`;
+    $("#projOpen").disabled = !PROJECTS.length;
+    toast(`${PROJECTS.length} Flow project(s)`);
+  } catch (err) { toast(err.message, true); }
+  b.disabled = false; b.textContent = "Load";
+};
+$("#projOpen").onclick = async () => {
+  if (!guard()) return;
+  const id = $("#projSelect").value; if (!id) return;
+  const b = $("#projOpen"); b.disabled = true; b.textContent = "Switching…";
+  try {
+    const out = await api("open_project", { id });
+    toast(`Switched Flow to "${out.title}"`);
+    LIB = []; CAST = [];
+    poll(true);
+  } catch (err) { toast(err.message, true); }
+  b.disabled = false; b.textContent = "Switch";
+};
+$("#projNew").onclick = async () => {
+  if (!guard()) return;
+  const title = prompt("Name for the new Flow project (optional):", "");
+  if (title === null) return;
+  try {
+    const out = await api("new_project", { title: title.trim() || undefined });
+    toast(`Opened new project "${out.title || out.id}"`);
+    LIB = []; CAST = [];
+    poll(true);
+  } catch (err) { toast(err.message, true); }
+};
+
+/* ---------- Scene Builder ---------- */
+$("#sb_action").onchange = () => {
+  const a = $("#sb_action").value;
+  $("#sb_promptWrap").hidden = !(a === "extend" || a === "jump_to");
+};
+$("#sb_load").onclick = async () => {
+  if (!guard()) return;
+  const b = $("#sb_load"); b.disabled = true; b.textContent = "Reading…";
+  try {
+    const items = await api("assets");
+    const usable = items.filter((x) => x.kind === "video" || x.kind === "scene");
+    $("#sb_pick").innerHTML = usable.map((x) => `<option value="${esc(x.name)}">[${x.kind}] ${esc(x.name)}</option>`).join("") || `<option value="">No clips or scenes in Flow</option>`;
+  } catch (err) { toast(err.message, true); }
+  b.disabled = false; b.textContent = "Reload clips & scenes";
+};
+$("#sb_addclip").onclick = () => {
+  const v = $("#sb_pick").value; if (!v) return;
+  const cur = $("#sb_clips").value.trim();
+  $("#sb_clips").value = cur ? `${cur}, ${v}` : v;
+};
+$("#sb_go").onclick = async () => {
+  if (!guard()) return;
+  const action = $("#sb_action").value;
+  const scene = $("#sb_scene").value.trim() || undefined;
+  const clips = $("#sb_clips").value.split(",").map((s) => s.trim()).filter(Boolean);
+  const promptText = $("#sb_prompt").value.trim() || undefined;
+  if ((action === "extend" || action === "jump_to") && !confirm(`Scene Builder "${action}" spends Flow credits without an upfront quote. Continue?`)) return;
+  try {
+    await api("scene", {
+      project: $("#sb_project").value.trim() || S.shots.project || "MyFilm",
+      action,
+      scene,
+      clips: clips.length ? clips : undefined,
+      prompt: promptText,
+      download: $("#sb_dl").checked,
+      acknowledge_cost: action === "extend" || action === "jump_to" ? true : undefined,
+    });
+    $("#sb_info").textContent = "Queued — watch the Monitor.";
+    poll();
+  } catch (err) { $("#sb_info").textContent = err.message; toast(err.message, true); }
+};
+
+/* ---------- Flow Music ---------- */
+$("#m_go").onclick = async () => {
+  if (!guard()) return;
+  const promptText = $("#m_prompt").value.trim(); if (!promptText) return toast("Describe the music first.", true);
+  const b = $("#m_go"); b.disabled = true; b.textContent = "Composing in Flow Music…";
+  $("#m_out").innerHTML = `<p class="empty">Driving Google Flow Music — this can take 1–3 minutes…</p>`;
+  try {
+    const out = await api("music", {
+      project: $("#m_project").value.trim() || S.music.project || "MyFilm",
+      prompt: promptText,
+      lyrics: $("#m_lyrics").value.trim() || undefined,
+      instrumental: $("#m_inst").checked,
+      revise_track: $("#m_revise").value.trim() || undefined,
+      format: $("#m_format").value,
+      split_stems: $("#m_split").checked,
+    });
+    const stemsHtml = (out.stems ?? []).map((st) => `<div class="take"><div><b>${esc(st.name)}</b><small>${esc(st.file)}</small></div><button type="button" class="btn small" data-usemusic="${esc(st.file)}">Use in Cut</button><audio controls src="${media(st.file)}"></audio></div>`).join("");
+    $("#m_out").innerHTML = `<p class="empty" style="color:var(--go)"><b>${esc(out.track)}</b> · ${esc(out.output)}</p>
+      <audio controls src="${media(out.output)}&t=${Date.now()}"></audio>
+      <div class="rowbtns"><button type="button" class="btn small" data-usemusic="${esc(out.output)}">Use track in Cut</button></div>
+      ${out.note ? `<p class="empty" style="color:var(--warn);margin-top:8px">${esc(out.note)}</p>` : ""}${stemsHtml}`;
+    loadGallery();
+  } catch (err) { $("#m_out").innerHTML = `<p class="empty" style="color:var(--bad);white-space:pre-wrap">${esc(err.message)}</p>`; toast(err.message, true); }
+  b.disabled = false; b.textContent = "Generate track";
+};
+$("#m_load").onclick = async () => {
+  if (!guard()) return;
+  const b = $("#m_load"); b.disabled = true; b.textContent = "Reading Flow Music…";
+  try {
+    const out = await api("music_list");
+    $("#m_track").innerHTML = (out.tracks ?? []).map((t) => `<option value="${esc(t.title)}">${esc(t.title)}${t.duration ? ` (${esc(t.duration)})` : ""}</option>`).join("") || `<option value="">No tracks found in Flow Music</option>`;
+    toast(`${(out.tracks ?? []).length} track(s) found`);
+  } catch (err) { toast(err.message, true); }
+  b.disabled = false; b.textContent = "Reload tracks";
+};
+$("#m_stemsGo").onclick = async () => {
+  if (!guard()) return;
+  const track = $("#m_track").value; if (!track) return toast("Load and pick a track first.", true);
+  const b = $("#m_stemsGo"); b.disabled = true; b.textContent = "Splitting stems…";
+  $("#m_stemsOut").innerHTML = `<p class="empty">Running Stem Split in Flow Music…</p>`;
+  try {
+    const out = await api("music_stems", { project: $("#m_project").value.trim() || S.music.project || "MyFilm", track, format: "wav" });
+    $("#m_stemsOut").innerHTML = out.stems.map((st) => `<div class="take"><div><b>${esc(st.name)}</b><small>${esc(st.file)}</small></div><button type="button" class="btn small" data-usemusic="${esc(st.file)}">Use in Cut</button><audio controls src="${media(st.file)}"></audio></div>`).join("");
+    loadGallery();
+  } catch (err) { $("#m_stemsOut").innerHTML = `<p class="empty" style="color:var(--bad)">${esc(err.message)}</p>`; toast(err.message, true); }
+  b.disabled = false; b.textContent = "Split & download stems (WAV)";
+};
+document.addEventListener("click", (e) => {
+  const m = e.target.closest("[data-usemusic]"); if (!m) return;
+  S.cut.music = { path: m.dataset.usemusic, name: m.dataset.usemusic.split(/[\\/]/).pop() };
+  save(); renderAll(); showTab("cut"); toast("Music loaded into Cut");
+});
+
+/* ---------- restyle, insert & image edit ---------- */
+const readRegion = (prefix) =>
+  $("#" + prefix + "_useRegion").checked
+    ? { x: +$("#" + prefix + "_rx").value / 100, y: +$("#" + prefix + "_ry").value / 100, width: +$("#" + prefix + "_rw").value / 100, height: +$("#" + prefix + "_rh").value / 100 }
+    : undefined;
+$("#e_useRegion").onchange = () => ($("#e_regionWrap").hidden = !$("#e_useRegion").checked);
+$("#ie_useRegion").onchange = () => ($("#ie_regionWrap").hidden = !$("#ie_useRegion").checked);
 $("#e_load").onclick = async () => {
   if (!guard()) return;
   const b = $("#e_load"); b.disabled = true; b.textContent = "Reading…";
@@ -761,12 +1052,44 @@ $("#e_load").onclick = async () => {
 };
 $("#e_go").onclick = async () => {
   if (!guard()) return;
-  const asset = $("#e_asset").value, change = $("#e_change").value.trim();
+  const asset = $("#e_asset").value, change = $("#e_change").value.trim(), mode = $("#e_mode").value;
   if (!asset) return toast("Load and pick a clip first.", true);
-  if (!change) return toast("Describe what to change.", true);
+  if (!change) return toast("Describe what to change, insert, or remove.", true);
   if (!confirm("Flow gives no price before an edit. A 4-second clip cost 20 credits when measured. Continue?")) return;
-  try { await api("edit", { project: $("#e_project").value.trim() || "MyFilm", asset, prompt: change, acknowledge_cost: true }); $("#e_info").textContent = "Queued — watch the Monitor."; poll(); }
-  catch (err) { $("#e_info").textContent = err.message; toast(err.message, true); }
+  const ref = editRefImage ? (editRefImage.asset ? `asset:${editRefImage.asset}` : editRefImage.path) : undefined;
+  try {
+    await api("edit", {
+      project: $("#e_project").value.trim() || "MyFilm",
+      asset,
+      prompt: change,
+      mode,
+      region: readRegion("e"),
+      reference_image: ref,
+      download_quality: $("#e_quality").value,
+      acknowledge_cost: true,
+    });
+    $("#e_info").textContent = "Queued — watch the Monitor.";
+    poll();
+  } catch (err) { $("#e_info").textContent = err.message; toast(err.message, true); }
+};
+$("#ie_go").onclick = async () => {
+  if (!guard()) return;
+  const promptText = $("#ie_prompt").value.trim();
+  if (!imgEditTarget) return toast("Pick an image from Flow or upload one first.", true);
+  if (!promptText) return toast("Describe what to edit, inpaint, insert, or remove.", true);
+  try {
+    await api("image_edit", {
+      project: $("#e_project").value.trim() || "MyFilm",
+      asset: imgEditTarget.asset || undefined,
+      image: imgEditTarget.path || undefined,
+      prompt: promptText,
+      mode: $("#ie_mode").value,
+      region: readRegion("ie"),
+      download_quality: $("#ie_quality").value,
+    });
+    $("#ie_info").textContent = "Queued (free) — watch the Monitor.";
+    poll();
+  } catch (err) { $("#ie_info").textContent = err.message; toast(err.message, true); }
 };
 
 /* ---------- carry on from a clip ---------- */
@@ -1018,11 +1341,11 @@ $("#l_load").onclick = async () => {
 };
 function renderLib() {
   $("#l_list").innerHTML = LIB.map((a, n) => `<button data-n="${n}" class="${chosen.has(n) ? "on" : ""}"><span>${chosen.has(n) ? "✓ " : ""}${esc(a.name)}</span><em>${a.kind}</em></button>`).join("");
-  $("#l_dl").disabled = $("#l_dlhd").disabled = $("#l_trash").disabled = !chosen.size;
+  $("#l_dl").disabled = $("#l_dlhd").disabled = $("#l_dl4k").disabled = $("#l_dlgif").disabled = $("#l_trash").disabled = !chosen.size;
 }
 $("#l_list").addEventListener("click", (e) => { const b = e.target.closest("button[data-n]"); if (!b) return; const n = +b.dataset.n; chosen.has(n) ? chosen.delete(n) : chosen.add(n); renderLib(); });
-const dl = (quality) => async () => { if (!guard()) return; toast("Downloading…"); try { const out = await api("download", { project: $("#l_project").value.trim() || "MyFilm", assets: [...chosen].map((n) => LIB[n].name), quality }); toast(`Saved ${out.files.length} file(s)`); loadGallery(); } catch (err) { toast(err.message, true); } };
-$("#l_dl").onclick = dl("original"); $("#l_dlhd").onclick = dl("upscaled");
+const dl = (quality) => async () => { if (!guard()) return; toast(`Downloading (${quality})…`); try { const out = await api("download", { project: $("#l_project").value.trim() || "MyFilm", assets: [...chosen].map((n) => LIB[n].name), quality }); toast(`Saved ${out.files.length} file(s)`); loadGallery(); } catch (err) { toast(err.message, true); } };
+$("#l_dl").onclick = dl("original"); $("#l_dlhd").onclick = dl("upscaled"); $("#l_dl4k").onclick = dl("4k"); $("#l_dlgif").onclick = dl("gif");
 $("#l_trash").onclick = async () => {
   if (!guard()) return;
   const names = [...chosen].map((n) => LIB[n].name);
@@ -1053,14 +1376,21 @@ function estimate() {
     btn.disabled = busy || !ready;
   } else if (tab === "shots") {
     const ready = S.shots.scenes.filter((s) => s.prompt.trim());
-    const total = ready.reduce((n, s) => n + sceneCost(s), 0);
-    $("#estNum").textContent = `≈ ${total} credits`;
-    $("#estSub").textContent = `${ready.length} shot(s) ready`;
-    btn.disabled = busy || !ready.length;
+    const hasAgentInstr = S.shots.engine === "agent" && Boolean((S.shots.agentInstr || "").trim());
+    if (S.shots.engine === "agent") {
+      $("#estNum").textContent = "Flow Agent";
+      $("#estSub").textContent = ready.length ? `${ready.length} clip(s) · no upfront quote` : hasAgentInstr ? "conversational video direction" : "add shots or instructions";
+      btn.disabled = busy || (!ready.length && !hasAgentInstr);
+    } else {
+      const total = ready.reduce((n, s) => n + sceneCost(s), 0);
+      $("#estNum").textContent = `≈ ${total} credits`;
+      $("#estSub").textContent = `${ready.length} shot(s) ready`;
+      btn.disabled = busy || !ready.length;
+    }
   } else {
     const narrateCost = "Free";
-    $("#estNum").textContent = { cast: "Free", narrate: narrateCost, restyle: "≈ 20 credits", cut: "Free", library: "Free" }[tab] ?? "";
-    $("#estSub").textContent = { cast: "characters cost nothing", narrate: S.narrate.engine === "gemini" ? "Google AI Studio, free" : `Kokoro, on ${PLACE.computer}`, restyle: "use Restyle clip", cut: "use Assemble film", library: "downloads cost nothing" }[tab] ?? "";
+    $("#estNum").textContent = { cast: "Free", narrate: narrateCost, music: "Flow Music", restyle: "≈ 20 cr / free img", cut: "Free", captions: "Free", library: "Free" }[tab] ?? "";
+    $("#estSub").textContent = { cast: "characters cost nothing", narrate: S.narrate.engine === "gemini" ? "Google AI Studio, free" : `Kokoro, on ${PLACE.computer}`, music: "use Generate track / Split stems", restyle: "video edit or free image Lasso", cut: "use Assemble film", captions: "local whisper.cpp", library: "downloads cost nothing" }[tab] ?? "";
     btn.disabled = true;
   }
 }
@@ -1069,18 +1399,42 @@ $("#roll").onclick = async () => {
   const group = S.tab === "shots" ? "shots" : "frames";
   const cfg = S[group], video = group === "shots";
   const list = cfg.scenes.filter((x) => x.prompt.trim());
-  if (!list.length) return;
   const ref = (v) => (v ? (v.asset ? `asset:${v.asset}` : v.path) : undefined);
   if (!video && cfg.engine === "agent") {
+    if (!list.length) return;
     try { await api("agent", { project: cfg.project, scenes: list.map((s) => s.prompt.trim()), aspect_ratio: cfg.aspect }); toast("Handed to Flow's agent."); poll(); } catch (err) { toast(err.message, true); }
     return;
   }
+  if (video && cfg.engine === "agent") {
+    const instructions = (cfg.agentInstr || "").trim() || undefined;
+    if (!list.length && !instructions) return;
+    if (!confirm(`Run Flow Agent for ${list.length ? `${list.length} video clip(s)` : "your video instructions"}? Flow Agent spends credits without an upfront quote. Continue?`)) return;
+    try {
+      await api("agent_videos", {
+        project: cfg.project,
+        scenes: list.length ? list.map((s) => s.prompt.trim()) : undefined,
+        instructions,
+        aspect_ratio: cfg.aspect,
+        resolution: cfg.resolution,
+        duration: cfg.duration,
+        model: cfg.model,
+        variants: cfg.variants,
+        download_quality: cfg.quality,
+        acknowledge_cost: true,
+      });
+      toast("Handed to Flow Agent.");
+      poll();
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  if (!list.length) return;
   const scenes = list.map((sc, i) => ({
     prompt: sc.prompt.trim(),
     type: video ? "video" : "image",
     aspect_ratio: cfg.aspect,
     variants: cfg.variants,
     technique: sc.technique || undefined,
+    camera_control: video && sc.camera_control ? sc.camera_control : undefined,
     reference_images: sc.refs.length ? sc.refs.map(ref) : undefined,
     ...(video
       ? { model: cfg.model, max_credits: cfg.max, download_quality: cfg.quality, ...(cfg.model.startsWith("Omni") ? { duration: cfg.duration, resolution: cfg.resolution } : {}), chain_previous: (i > 0 && sc.chain) || undefined, first_frame: sc.chain ? undefined : ref(sc.first), last_frame: ref(sc.last) }
@@ -1101,7 +1455,7 @@ async function loadGallery(prefer) {
   renderGallery(); renderTakes();
 }
 // Which saved files each tab's gallery shows. Shots uses stills as first and last frames as well as clips.
-const GALLERY_KINDS = { cast: ["image"], frames: ["image"], shots: ["video", "image"], restyle: ["video"], cut: ["video"], captions: ["video"] };
+const GALLERY_KINDS = { cast: ["image"], frames: ["image"], shots: ["video", "image"], restyle: ["video", "image"], cut: ["video"], captions: ["video"] };
 // How to name this computer and its bin. Starts with the Mac wording and is replaced by what the server reports, so a
 // PC says "this PC" and "the Recycle Bin".
 let PLACE = { computer: "this Mac", bin: "the Mac's Trash", binShort: "Mac Trash", platform: "darwin" };
@@ -1190,12 +1544,14 @@ async function poll(detailed = false) {
 
 /* ---------- boot ---------- */
 function renderAll() {
-  for (const [id, val] of [["f_project", S.frames.project], ["s_project", S.shots.project], ["n_project", S.narrate.project], ["c_project", S.cut.project], ["e_project", S.cut.project], ["l_project", S.cut.project]]) if ($("#" + id) && !$("#" + id).value) $("#" + id).value = val;
+  for (const [id, val] of [["f_project", S.frames.project], ["s_project", S.shots.project], ["sb_project", S.shots.project], ["n_project", S.narrate.project], ["m_project", S.music.project], ["c_project", S.cut.project], ["e_project", S.cut.project], ["l_project", S.cut.project]]) if ($("#" + id) && !$("#" + id).value) $("#" + id).value = val;
   $("#s_model").innerHTML = Object.keys(VIDEO_COST).map((m) => `<option ${m === S.shots.model ? "selected" : ""}>${m}</option>`).join("");
   renderSegs(); renderScenes(); renderCast(); renderNarrate();
-  const mus = $('[data-slot="music"]'), vo = $('[data-slot="voiceover"]');
+  const mus = $('[data-slot="music"]'), vo = $('[data-slot="voiceover"]'), er = $('[data-slot="editref"]'), ie = $('[data-slot="imgedit"]');
   if (mus) mus.outerHTML = slotHtml("music", 0, S.cut.music, "Music track");
   if (vo) vo.outerHTML = slotHtml("voiceover", 0, S.cut.voiceover, "Narration");
+  if (er) er.outerHTML = slotHtml("editref", 0, editRefImage, "Object / subject reference");
+  if (ie) ie.outerHTML = slotHtml("imgedit", 0, imgEditTarget, "Image to edit");
   $("#c_hold").checked = S.cut.hold;
   renderClips(); renderCaptions();
   if ($("#n_style")) $("#n_style").value = S.narrate.style ?? "";
@@ -1208,7 +1564,7 @@ $("#s_model").addEventListener("change", (e) => {
   if (!opts.includes(S.shots.duration)) S.shots.duration = opts.reduce((a, b) => (Math.abs(b - S.shots.duration) < Math.abs(a - S.shots.duration) ? b : a));
   save(); renderAll();
 });
-for (const [id, path] of [["f_project", "frames"], ["s_project", "shots"], ["n_project", "narrate"], ["c_project", "cut"]])
+for (const [id, path] of [["f_project", "frames"], ["s_project", "shots"], ["n_project", "narrate"], ["m_project", "music"], ["c_project", "cut"]])
   $("#" + id).addEventListener("input", (e) => { S[path].project = e.target.value; save(); });
 (async () => {
   if (!LIVE) {
@@ -1216,7 +1572,7 @@ for (const [id, path] of [["f_project", "frames"], ["s_project", "shots"], ["n_p
     $("#status").innerHTML = `<span class="pill"><i class="tally down"></i>Not connected</span>`;
     renderAll(); showTab(S.tab); return;
   }
-  try { [TECH, VOICES] = await Promise.all([api("techniques"), api("voices")]); } catch { VOICES = { kokoro: [], gemini: [] }; }
+  try { [TECH, CAMS, VOICES] = await Promise.all([api("techniques"), api("camera_controls"), api("voices")]); } catch { VOICES = { kokoro: [], gemini: [] }; }
   applyPlace(VOICES.place);
   loadCast().then((c) => { CAST = c; renderCast(); }).catch(() => {});
   renderAll(); showTab(hashTab() ?? S.tab); poll(true); loadGallery();

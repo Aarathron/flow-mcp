@@ -23,19 +23,28 @@ export class RemoteCore implements Core {
   download = (a: unknown) => call("download", a);
   assemble = (a: unknown) => call("assemble", a);
   techniques = (a: unknown) => call("techniques", a);
+  camera_controls = () => call("camera_controls", {});
   // Run here, not in the owner: they never touch Chrome, and the owner may be running older code.
   voices = voicesHere;
   narrate = narrateHere;
   new_project = (a: unknown) => call("new_project", a);
+  projects = () => call("projects", {});
+  open_project = (a: unknown) => call("open_project", a);
   character = (a: unknown) => call("character", a);
   characters = () => call("characters", {});
   character_edit = (a: unknown) => call("character_edit", a);
   edit = (a: unknown) => call("edit", a);
+  image_edit = (a: unknown) => call("image_edit", a);
+  scene = (a: unknown) => call("scene", a);
   trash = (a: unknown) => call("trash", a);
   discard = (a: unknown) => call("discard", a);
   set_key = (a: unknown) => call("set_key", a);
   continue_shot = (a: unknown) => call("continue_shot", a);
   agent = (a: unknown) => call("agent", a);
+  agent_videos = (a: unknown) => call("agent_videos", a);
+  music_list = () => call("music_list", {});
+  music = (a: unknown) => call("music", a);
+  music_stems = (a: unknown) => call("music_stems", a);
   outputs = () => call("outputs", {});
   // Captions, like narration, run here: they never touch the Flow Chrome.
   transcribe = transcribeHere;
