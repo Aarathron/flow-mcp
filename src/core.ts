@@ -8,15 +8,55 @@ import { KOKORO_DEFAULT_VOICE, KOKORO_MB, KOKORO_VOICES, kokoroReady, speakWithK
 import { extractFirstFrame, extractFrameAt, extractLastFrame } from "./chain.js";
 import { burnCaptions, captionedName, captionSetup, previewCaptions, transcribe } from "./captions.js";
 import { presenter } from "./presenter.js";
-import { characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runGeneration } from "./flow.js";
+import {
+  characterLook,
+  createCharacter,
+  createProject,
+  downloadAsset,
+  downloadCollection,
+  editCharacter,
+  forgetCharacter,
+  getFlowState,
+  listAssets,
+  listCharacters,
+  listProjects,
+  openProject,
+  rememberCharacter,
+  runAgentBatch,
+  runAgentVideos,
+  runContinue,
+  runEdit,
+  runGeneration,
+  runImageEdit,
+  runSceneAction,
+  trashAsset,
+} from "./flow.js";
+import { generateMusic, listMusicTracks, splitMusicStems } from "./music.js";
 import { JobQueue, type Job } from "./queue.js";
 import { BIN, COMPUTER, moveToBin } from "./platform.js";
-import { TECHNIQUES, techniqueById } from "./techniques.js";
+import { CAMERA_CONTROLS, TECHNIQUES, techniqueById } from "./techniques.js";
 
 export const OUTPUT_ROOT = process.env.FLOW_MCP_OUTPUT ?? join(homedir(), "flow-mcp-out");
 const words = (s: string) => s.split(/[^a-z0-9]+/i).filter((w) => w.length > 3).map((w) => w.toLowerCase());
 
-export const projectDir = (project: string) => resolve(OUTPUT_ROOT, project.replace(/[^\w.-]+/g, "_"));
+export const projectDir = (project: string) => {
+  const safe = project.replace(/[^\w.-]+/g, "_").replace(/^\.+$/, "_");
+  return resolve(OUTPUT_ROOT, safe || "MyFilm");
+};
+
+const downloadQualitySchema = z
+  .enum(["original", "upscaled", "1080p", "2k", "4k", "gif"])
+  .describe("Download format/resolution: 'original' (720p video / 1K image), 'upscaled' (best free upscale), '1080p', '2k', '4k' (Google AI Ultra), or 'gif' (270p animated GIF for video).");
+
+const regionSchema = z
+  .object({
+    x: z.number().min(0).max(1).optional().describe("Left edge as a fraction of frame width (0..1)."),
+    y: z.number().min(0).max(1).optional().describe("Top edge as a fraction of frame height (0..1)."),
+    width: z.number().min(0.05).max(1).optional().describe("Selection box width as a fraction (0..1)."),
+    height: z.number().min(0.05).max(1).optional().describe("Selection box height as a fraction (0..1)."),
+    points: z.array(z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) })).min(3).max(64).optional().describe("Optional freehand Lasso polygon points in normalized 0..1 coordinates."),
+  })
+  .describe("Normalized (0..1) region to select with Flow's Lasso tool.");
 
 const sceneSchema = z.object({
   prompt: z.string().min(1).describe("Full English prompt for one clip: action, shot and camera move, location, style, light, sound."),
@@ -50,8 +90,12 @@ const sceneSchema = z.object({
     .describe(
       "Reference media: absolute image paths, or 'asset:<title>' for media or characters already in the Flow project. Flow's COMPOSER takes references OR first/last frames on a video scene, never both, so with frames set these are skipped and the job says so. Flow itself can do both via agent mode (save the last frame, Animate it, then add the character).",
     ),
-  download_quality: z.enum(["original", "upscaled"]).optional().describe("'upscaled' fetches 1080p video / 2K image (free, slower). Default original."),
+  download_quality: downloadQualitySchema.optional(),
   retries: z.number().int().min(0).max(3).default(1).describe("Automatic retries when Flow itself reports the generation failed."),
+  camera_control: z
+    .string()
+    .optional()
+    .describe("Video only: native Google Flow Camera Control preset id (e.g. 'dolly-in', 'pan-left', 'orbit-right', 'crane-up', 'static', 'handheld', 'tracking', 'aerial'; see flow_techniques). Uses Flow's native Camera Controls UI when available, otherwise falls back to prompt direction."),
   technique: z.string().optional().describe("Id from flow_techniques (e.g. 'orbit-360'); its exact phrase is appended to the prompt. One per scene."),
   on_screen_text: z
     .boolean()
@@ -135,7 +179,7 @@ export const shapes = {
   download: {
     project: z.string().min(1).describe("Local folder name under the output root."),
     assets: z.array(z.string().min(1)).max(30).default([]).describe("Titles (or title prefixes) from flow_assets, in the order they should be numbered."),
-    quality: z.enum(["original", "upscaled"]).default("original"),
+    quality: downloadQualitySchema.default("original"),
     collection: z
       .string()
       .min(1)
@@ -293,7 +337,7 @@ export const shapes = {
     project: z.string().min(1).describe("Folder name for the downloaded images."),
     scenes: z.array(z.string().min(1)).min(1).max(50).describe("One image description per scene, in order."),
     aspect_ratio: z.enum(["16:9", "9:16", "1:1", "4:3", "3:4"]).default("16:9"),
-    download_quality: z.enum(["original", "upscaled"]).optional(),
+    download_quality: downloadQualitySchema.optional(),
     references: z
       .array(
         z.object({
@@ -310,6 +354,30 @@ export const shapes = {
       .array(z.array(z.string()))
       .optional()
       .describe("One list per scene, in scene order: the reference names that scene uses (empty list for none). Without it the agent decides which references fit each scene."),
+  },
+  agent_videos: {
+    project: z.string().min(1).describe("Folder name for the downloaded videos."),
+    scenes: z.array(z.string().min(1)).max(20).optional().describe("Video clip descriptions to hand to Flow Agent in one multi-clip session."),
+    instructions: z.string().min(1).max(4000).optional().describe("Conversational multi-step or batch video direction for Flow Agent (can be used alone or alongside `scenes`)."),
+    aspect_ratio: z.enum(["16:9", "9:16"]).default("16:9"),
+    resolution: z.enum(["360p", "720p"]).optional(),
+    duration: z.number().int().min(3).max(15).optional(),
+    model: z.string().optional(),
+    variants: z.number().int().min(1).max(4).optional(),
+    download_quality: downloadQualitySchema.optional(),
+    references: z
+      .array(
+        z.object({
+          image: z.string().min(1).describe("Absolute image path, or 'asset:<title>' for media/characters in the Flow project."),
+          name: z.string().min(1).max(40).describe("Short name the scenes/instructions use for it."),
+        }),
+      )
+      .max(10)
+      .optional(),
+    scene_references: z.array(z.array(z.string())).optional(),
+    acknowledge_cost: z
+      .literal(true)
+      .describe("Must be true. Flow Agent video runs spend credits without an upfront quote; ask the user before calling."),
   },
   voices: {},
   narrate: {
@@ -332,11 +400,34 @@ export const shapes = {
   edit: {
     project: z.string().min(1).describe("Local folder for the edited clip."),
     asset: z.string().min(1).describe("Title (or title prefix) of a video already in the Flow project; see flow_assets."),
-    prompt: z.string().min(1).describe("What to change, e.g. 'change the time of day to golden hour', 'remove the cup', 'make it snow'."),
+    prompt: z.string().min(1).describe("What to change, insert, or remove, e.g. 'change the time of day to golden hour', 'insert a brass lamp on the desk', 'remove the cup'."),
+    mode: z.enum(["restyle", "insert", "remove"]).default("restyle").describe("'restyle' edits the whole clip; 'insert' adds an object/subject with matched lighting; 'remove' erases an object cleanly."),
+    region: regionSchema.optional(),
+    reference_image: z.string().min(1).optional().describe("Optional reference image (absolute path or 'asset:<title>') for inserting a specific object/subject into the video."),
     acknowledge_cost: z
       .literal(true)
       .describe("Must be true. Flow shows no quote for edits, so max_credits cannot protect you: a 4 s clip cost 20 credits when measured. The real cost is reported on the finished job."),
-    download_quality: z.enum(["original", "upscaled"]).optional(),
+    download_quality: downloadQualitySchema.optional(),
+  },
+  image_edit: {
+    project: z.string().min(1).describe("Local folder for the edited still."),
+    asset: z.string().min(1).optional().describe("Title (or title prefix) of an image already in the Flow project; pass this or `image`."),
+    image: z.string().min(1).optional().describe("Absolute path of a local image to upload and edit; pass this or `asset`."),
+    prompt: z.string().min(1).describe("What to change, inpaint, insert, or remove."),
+    mode: z.enum(["edit", "inpaint", "remove", "insert"]).default("edit"),
+    region: regionSchema.optional(),
+    reference_image: z.string().min(1).optional().describe("Optional reference image (absolute path or 'asset:<title>') to bring into the edited still."),
+    download_quality: downloadQualitySchema.optional(),
+  },
+  scene: {
+    project: z.string().min(1).describe("Local folder for exported scene media."),
+    action: z.enum(["create", "add_clips", "extend", "jump_to", "download"]).describe("'create' builds a new Scene Builder timeline from `clips`; 'add_clips' appends clips to `scene`; 'extend' lengthens a clip/scene; 'jump_to' generates a narrative transition/next shot; 'download' exports the stitched scene MP4."),
+    scene: z.string().min(1).optional().describe("Name/title of the Flow scene (for add_clips, extend, jump_to, download, or naming a created scene)."),
+    clips: z.array(z.string().min(1)).max(20).optional().describe("Titles (or prefixes) of existing video clips in the Flow project."),
+    prompt: z.string().optional().describe("Continuation or transition prompt (used for 'extend' and 'jump_to')."),
+    download: z.boolean().optional().describe("Export and download the resulting stitched scene MP4 (default true for extend/jump_to/download, false for create/add_clips)."),
+    download_quality: downloadQualitySchema.optional(),
+    acknowledge_cost: z.boolean().optional().describe("Must be true for paid Scene Builder actions ('extend' and 'jump_to'), which spend credits without an upfront quote."),
   },
   continue_shot: {
     project: z.string().min(1).describe("Local folder for the new clip."),
@@ -357,11 +448,34 @@ export const shapes = {
     acknowledge_cost: z
       .literal(true)
       .describe("Must be true. Agent mode shows no credit quote before it runs, so max_credits cannot protect you; the real cost is reported on the finished job."),
-    download_quality: z.enum(["original", "upscaled"]).optional(),
+    download_quality: downloadQualitySchema.optional(),
     force: z
       .boolean()
       .optional()
       .describe("Skip the guard that refuses to run when Flow already holds a fresh-looking continuation of this clip. Only pass it when you have checked the grid and genuinely want another paid take."),
+  },
+  projects: {},
+  open_project: {
+    id: z.string().optional().describe("Flow project UUID (from flow_projects)."),
+    title: z.string().optional().describe("Title (or prefix) of an existing Flow project."),
+    url: z.string().optional().describe("Full flow.google.com/project/<uuid> URL."),
+  },
+  music_list: {},
+  music: {
+    project: z.string().min(1).describe("Local project folder where the music track (and any stems) will be saved."),
+    prompt: z.string().min(1).max(2000).describe("Musical style, mood, genre, tempo, instruments, or revision instructions."),
+    lyrics: z.string().max(3000).optional().describe("Optional song lyrics."),
+    instrumental: z.boolean().optional().describe("true for an instrumental-only track with no vocals."),
+    revise_track: z.string().min(1).optional().describe("Existing Flow Music track title to revise/extend instead of creating a brand-new track."),
+    format: z.enum(["mp3", "wav", "m4a"]).default("mp3").describe("Audio download format."),
+    split_stems: z.boolean().optional().describe("Also split the generated track into individual stems (vocals, drums, bass, other) and download them."),
+    stems: z.array(z.enum(["vocals", "drums", "bass", "other", "instrumental"])).optional().describe("Which stems to download when split_stems is true (default: vocals, drums, bass, other)."),
+  },
+  music_stems: {
+    project: z.string().min(1).describe("Local project folder where the split stems will be saved."),
+    track: z.string().min(1).describe("Title of an existing track in Google Flow Music (from flow_music_list)."),
+    stems: z.array(z.enum(["vocals", "drums", "bass", "other", "instrumental"])).optional().describe("Which stems to download (default: vocals, drums, bass, other)."),
+    format: z.enum(["mp3", "wav", "m4a"]).default("wav").describe("Stem download format."),
   },
   trash: { name: z.string().min(1).describe("Exact title of the item to move to Flow's Trash, as listed by flow_assets.") },
   set_key: { key: z.string().min(1).max(200) },
@@ -412,6 +526,7 @@ export const shapes = {
     voice: z.string().optional().describe("Flow voice name, e.g. 'Charon' (male, informative) or 'Aoede' (female, breezy)."),
   },
   techniques: { category: z.enum(["camera", "product", "transition", "image"]).optional() },
+  camera_controls: {},
 };
 
 type Args<K extends keyof typeof shapes> = z.infer<z.ZodObject<(typeof shapes)[K]>>;
@@ -442,18 +557,27 @@ export interface Core {
   download(a: Args<"download">): Promise<unknown>;
   assemble(a: Args<"assemble">): Promise<unknown>;
   techniques(a: Args<"techniques">): Promise<unknown>;
+  camera_controls(): Promise<unknown>;
   voices(): Promise<unknown>;
   narrate(a: Args<"narrate">): Promise<unknown>;
   new_project(a: Args<"new_project">): Promise<unknown>;
+  projects(): Promise<unknown>;
+  open_project(a: Args<"open_project">): Promise<unknown>;
   character(a: Args<"character">): Promise<unknown>;
   characters(): Promise<unknown>;
   character_edit(a: Args<"character_edit">): Promise<unknown>;
   edit(a: Args<"edit">): Promise<unknown>;
+  image_edit(a: Args<"image_edit">): Promise<unknown>;
+  scene(a: Args<"scene">): Promise<unknown>;
   trash(a: Args<"trash">): Promise<unknown>;
   discard(a: Args<"discard">): Promise<unknown>;
   set_key(a: Args<"set_key">): Promise<unknown>;
   continue_shot(a: Args<"continue_shot">): Promise<unknown>;
   agent(a: Args<"agent">): Promise<unknown>;
+  agent_videos(a: Args<"agent_videos">): Promise<unknown>;
+  music_list(): Promise<unknown>;
+  music(a: Args<"music">): Promise<unknown>;
+  music_stems(a: Args<"music_stems">): Promise<unknown>;
   outputs(): Promise<unknown>;
   transcribe(a: Args<"transcribe">): Promise<unknown>;
   caption_preview(a: Args<"caption_preview">): Promise<unknown>;
@@ -506,7 +630,10 @@ export class LocalCore implements Core {
       job.params.first_frame = await extractLastFrame(clip);
     }
     if (job.params.continue_from) return runContinue(job);
+    if (job.params.scene_action) return runSceneAction(job);
+    if (job.params.agent_video_scenes || job.params.agent_instructions) return runAgentVideos(job);
     if (job.params.agent_scenes) return runAgentBatch(job);
+    if (job.params.image_edit_asset || job.params.image_edit_file) return runImageEdit(job);
     if (job.params.edit_asset) return runEdit(job);
     return runGeneration(job);
   });
@@ -666,15 +793,27 @@ export class LocalCore implements Core {
   // Everything already downloaded, newest project first, so the panel can show past work after a restart.
   async outputs() {
     if (!existsSync(OUTPUT_ROOT)) return { root: OUTPUT_ROOT, projects: [] };
-    const media = /\.(mp4|webm|mov|gif|jpe?g|png|webp|m4a|mp3|wav|aiff?)$/i;
+    const media = /\.(mp4|webm|mov|gif|jpe?g|png|webp|m4a|mp3|wav|aiff?|ogg|flac)$/i;
+    const kindOf = (f: string) => (/\.(mp4|webm|mov)$/i.test(f) ? "video" : /\.(m4a|mp3|wav|aiff?|ogg|flac)$/i.test(f) ? "audio" : "image");
     const projects = readdirSync(OUTPUT_ROOT, { withFileTypes: true })
       .filter((d) => d.isDirectory())
       .map((d) => {
         const dir = join(OUTPUT_ROOT, d.name);
         const files = readdirSync(dir)
           .filter((f) => media.test(f) && !f.endsWith("-lastframe.jpg"))
-          .map((f) => ({ name: f, path: join(dir, f), kind: /\.(mp4|webm|mov)$/i.test(f) ? "video" : /\.(m4a|mp3|wav|aiff?)$/i.test(f) ? "audio" : "image", mtime: statSync(join(dir, f)).mtimeMs }))
-          .sort((a, b) => a.name.localeCompare(b.name));
+          .map((f) => ({ name: f, path: join(dir, f), kind: kindOf(f), mtime: statSync(join(dir, f)).mtimeMs }));
+        // Also surface downloaded Flow Music stems (<project>/stems/<track>/*.wav) so Cut and Music pickers see them.
+        const stemsRoot = join(dir, "stems");
+        if (existsSync(stemsRoot)) {
+          for (const sub of readdirSync(stemsRoot, { withFileTypes: true }).filter((x) => x.isDirectory())) {
+            const subDir = join(stemsRoot, sub.name);
+            for (const f of readdirSync(subDir).filter((f) => media.test(f))) {
+              const p = join(subDir, f);
+              files.push({ name: `stems/${sub.name}/${f}`, path: p, kind: kindOf(f), mtime: statSync(p).mtimeMs });
+            }
+          }
+        }
+        files.sort((a, b) => a.name.localeCompare(b.name));
         return { name: d.name, dir, files, mtime: Math.max(0, ...files.map((f) => f.mtime)) };
       })
       .filter((p) => p.files.length)
@@ -714,9 +853,98 @@ export class LocalCore implements Core {
     return { output_dir, jobs: [jobView(job)] };
   }
 
-  async edit({ project, asset, prompt, download_quality }: Args<"edit">) {
+  async agent_videos({ project, scenes, instructions, aspect_ratio, resolution, duration, model, variants, download_quality, references, scene_references }: Args<"agent_videos">) {
+    if (!scenes?.length && !instructions?.trim()) throw new Error("Pass either `scenes` (video descriptions) or `instructions` for Flow Agent.");
+    if (scene_references && scenes && scene_references.length !== scenes.length) {
+      throw new Error(`scene_references has ${scene_references.length} entries for ${scenes.length} scenes; give one list per scene (empty for none).`);
+    }
+    const known = new Set((references ?? []).map((r) => r.name.toLowerCase()));
+    const unknown = [...new Set((scene_references ?? []).flat().filter((n) => !known.has(n.toLowerCase())))];
+    if (unknown.length) throw new Error(`scene_references names ${unknown.map((n) => `"${n}"`).join(", ")}, which is not in references.`);
+    for (const r of references ?? []) {
+      if (!r.image.startsWith("asset:") && !existsSync(r.image)) throw new Error(`Reference image not found: ${r.image}`);
+    }
     const output_dir = projectDir(project);
-    const job = this.queue.add({ prompt, type: "video", max_credits: 0, edit_asset: asset, download_quality, output_dir, file_stem: this.nextStem(output_dir, "edit") });
+    const job = this.queue.add({
+      agent_refs: references?.length ? references : undefined,
+      agent_scene_refs: references?.length ? scene_references : undefined,
+      agent_video_scenes: scenes?.length ? scenes : undefined,
+      agent_instructions: instructions?.trim() || undefined,
+      prompt: scenes?.length ? `Flow Agent videos: ${scenes.length} clip(s)` : `Flow Agent: ${(instructions ?? "").slice(0, 80)}`,
+      type: "video",
+      max_credits: 0,
+      aspect_ratio,
+      resolution,
+      duration,
+      model,
+      variants,
+      download_quality,
+      output_dir,
+      file_stem: this.nextStem(output_dir, "scene"),
+    });
+    return { output_dir, jobs: [jobView(job)] };
+  }
+
+  async edit({ project, asset, prompt, mode, region, reference_image, download_quality }: Args<"edit">) {
+    if (reference_image && !reference_image.startsWith("asset:") && !existsSync(reference_image)) {
+      throw new Error(`Reference image not found: ${reference_image}`);
+    }
+    const output_dir = projectDir(project);
+    const job = this.queue.add({
+      prompt,
+      type: "video",
+      max_credits: 0,
+      edit_asset: asset,
+      edit_mode: mode,
+      edit_region: region,
+      edit_reference: reference_image,
+      download_quality,
+      output_dir,
+      file_stem: this.nextStem(output_dir, "edit"),
+    });
+    return { output_dir, jobs: [jobView(job)] };
+  }
+
+  async image_edit({ project, asset, image, prompt, mode, region, reference_image, download_quality }: Args<"image_edit">) {
+    if (!asset && !image) throw new Error("Pass either `asset` (project image title) or `image` (absolute file path).");
+    if (image && !existsSync(image)) throw new Error(`Image file not found: ${image}`);
+    if (reference_image && !reference_image.startsWith("asset:") && !existsSync(reference_image)) {
+      throw new Error(`Reference image not found: ${reference_image}`);
+    }
+    const output_dir = projectDir(project);
+    const job = this.queue.add({
+      prompt,
+      type: "image",
+      max_credits: 0,
+      image_edit_asset: asset,
+      image_edit_file: image,
+      image_edit_mode: mode,
+      edit_region: region,
+      edit_reference: reference_image,
+      download_quality,
+      output_dir,
+      file_stem: this.nextStem(output_dir, "imgedit"),
+    });
+    return { output_dir, jobs: [jobView(job)] };
+  }
+
+  async scene({ project, action, scene, clips, prompt, download, download_quality, acknowledge_cost }: Args<"scene">) {
+    if ((action === "extend" || action === "jump_to") && acknowledge_cost !== true) {
+      throw new Error(`Scene Builder "${action}" spends credits without an upfront quote. Ask the user and pass acknowledge_cost: true.`);
+    }
+    const output_dir = projectDir(project);
+    const job = this.queue.add({
+      prompt: prompt ?? `Scene Builder: ${action}${scene ? ` (${scene})` : ""}`,
+      type: "video",
+      max_credits: 0,
+      scene_action: action,
+      scene_name: scene,
+      scene_clips: clips,
+      scene_download: download,
+      download_quality,
+      output_dir,
+      file_stem: this.nextStem(output_dir, "scene-builder"),
+    });
     return { output_dir, jobs: [jobView(job)] };
   }
 
@@ -777,6 +1005,34 @@ export class LocalCore implements Core {
     return { ...made, note: "The Flow window now has this empty project open; every generation goes into it. Characters belong to a project, so make them again here." };
   }
 
+  async projects() {
+    if (this.queue.busy) throw new Error(BUSY);
+    return listProjects();
+  }
+
+  async open_project(a: Args<"open_project">) {
+    if (this.queue.busy) throw new Error(BUSY);
+    return openProject(a);
+  }
+
+  async music_list() {
+    return listMusicTracks();
+  }
+
+  async music({ project, prompt, lyrics, instrumental, revise_track, format, split_stems, stems }: Args<"music">) {
+    const dir = projectDir(project);
+    mkdirSync(dir, { recursive: true });
+    const taken = readdirSync(dir).map((f) => Number(f.match(/^music-(\d+)/)?.[1] ?? 0));
+    const stemPrefix = `music-${String(Math.max(0, ...taken) + 1).padStart(2, "0")}`;
+    return generateMusic({ dir, stemPrefix, prompt, lyrics, instrumental, revise_track, format, split_stems, stems });
+  }
+
+  async music_stems({ project, track, stems, format }: Args<"music_stems">) {
+    const dir = projectDir(project);
+    mkdirSync(dir, { recursive: true });
+    return splitMusicStems({ dir, track, stems, format });
+  }
+
   async character(a: Args<"character">) {
     if (this.queue.busy) throw new Error(BUSY);
     if (!a.image && !a.describe) throw new Error("Pass either `describe` (Flow draws the portrait) or `image`.");
@@ -815,6 +1071,10 @@ export class LocalCore implements Core {
 
   async techniques({ category }: Args<"techniques">) {
     return TECHNIQUES.filter((t) => !category || t.category === category);
+  }
+
+  async camera_controls() {
+    return CAMERA_CONTROLS.map(({ id, label, fallbackPhrase }) => ({ id, label, fallback_phrase: fallbackPhrase }));
   }
 }
 

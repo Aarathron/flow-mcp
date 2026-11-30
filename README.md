@@ -189,20 +189,29 @@ agree on what is running. That API listens on 127.0.0.1 only and needs a per-run
 | Tool | Purpose |
 |---|---|
 | `flow_status` | Session state (signed in, project open, plan, credits left), queue, pacing, prompt playbook |
-| `flow_generate` | Queue scenes: prompt, image or video, model, aspect, duration, resolution, variants, first/last frame, reference images, `max_credits` cap |
+| `flow_projects` | List existing Google Flow projects (`id`, `title`, `url`, `current`) |
+| `flow_open_project` | Switch the open Flow Chrome window to another existing project by `id`, `url`, or `title` |
+| `flow_new_project` | Create and open a brand-new empty Google Flow project |
+| `flow_generate` | Queue scenes: prompt, image or video, model, aspect, duration, resolution, variants, native `camera_control`, first/last frame, reference images, `max_credits` cap, and download format (`original`, `1080p`, `2k`, `4k`, `gif`) |
 | `flow_wait` | Wait for jobs, or for the task id of a slow call; returns file paths and results. Answers within about 40 s, so call again until `finished` is true |
 | `flow_cancel` | Cancel a job that has not started |
 | `flow_retry` | Re-queue failed jobs with the same settings and file names (a failed tile is first retried inside Flow with its own free Retry button: `retries`, default 1) |
-| `flow_assets` | List images and videos already in the Flow project (usable as `asset:<title>`) |
-| `flow_download` | Download existing project media without regenerating. Free, including the 1080p / 2K upscale. A scene comes down as one stitched film. `collection` brings a whole Flow collection down as one ZIP of originals |
+| `flow_assets` | List images, videos and scenes already in the Flow project (usable as `asset:<title>`) |
+| `flow_download` | Download existing project media without regenerating. Supports `original`, `upscaled`, `1080p`, `2k`, `4k` (Google AI Ultra), and `gif` (270p animated GIF). A scene comes down as one stitched film. `collection` brings a whole Flow collection down as one ZIP of originals |
 | `flow_trash` | Move an image, video or scene in the Flow project to Flow's Trash, where it can be restored. Exact title only; refuses if two items share it; never deletes permanently |
-| `flow_agent_images` | Fast image batch: hands up to 50 scenes to Flow's own Agent mode, rendered in parallel (20 images in ~204 s), 0 credits. The finished images are gathered into a Flow collection and come down as ONE ZIP of originals, checked against the batch and downloaded again if one is missing; if that step fails, the batch stops and says where the images are, and never downloads them one by one. If Agent mode cannot be used at all, the batch stops with the reason. Each image is matched back to its scene by its stored prompt, so file numbers are right in any finish order. Scenes the agent drops are re-asked of it (up to 2 rounds), then re-run one by one. `references` attaches characters, places and objects once in the agent's composer (like its + button), and `scene_references` says which scenes use which, so a whole story stays on-model; scenes made one by one keep their references |
-| `flow_edit` | Video-to-video edit of a clip already in the project (relight, weather, remove objects). Flow shows no quote first; about 20 credits for a 4 s clip |
+| `flow_agent_images` | Fast image batch: hands up to 50 scenes to Flow's own Agent mode, rendered in parallel (20 images in ~204 s), 0 credits. The finished images are gathered into a Flow collection and come down as ONE ZIP of originals |
+| `flow_agent_videos` | Multi-clip video & conversational Flow Agent workflows (`scenes` up to 20 and/or freeform `instructions`, with optional `references`). Spends credits without an upfront quote (`acknowledge_cost: true`) |
+| `flow_scene` | Drive Flow's native Scene Builder: `create` a scene from project clips, `add_clips` to an existing scene, `extend` a clip/scene, `jump_to` generate a bridge transition, or `download` the stitched scene MP4 |
+| `flow_edit` | Precision video editing in Flow's edit view: `restyle`, `insert` (with optional `reference_image`), or `remove`, with optional normalized Lasso `region`. No upfront quote (`acknowledge_cost: true`) |
+| `flow_image_edit` | Precision standalone image editing & regional Lasso inpainting/insertion/removal (Nano Banana Edit, 0 credits) on a project image (`asset`) or local file (`image`) |
+| `flow_music` | Generate or revise custom tracks in Google Flow Music (Lyria), save as MP3/WAV/M4A into the project folder for `flow_assemble`, and optionally split stems |
+| `flow_music_stems` | Run Google Flow Music's Stem Split on an existing track and download individual stems (`vocals`, `drums`, `bass`, `other`, `instrumental`) |
+| `flow_music_list` | List tracks visible in Google Flow Music |
 | `flow_continue` | Start a clip from the last frame of an existing one **with a character or your avatar still attached**. The composer allows a start frame or attached characters, never both, so this drives Flow's agent mode, which does both. No quote beforehand |
 | `flow_character` | Create a reusable character from a description (Flow draws the portrait) or an image, with a personality and a stock voice; use it as `asset:<name>` |
 | `flow_character_edit` | Restyle an existing character in place (free) and save the new portrait; name, personality and voice are kept, so every scene referencing it updates. Pass `look` with the updated description; with only a name it re-saves the current portrait |
 | `flow_characters` | List the project's characters |
-| `flow_techniques` | 39 film-technique prompt presets (camera moves, product shots, transitions, image commands); pass an id as a scene's `technique` |
+| `flow_techniques` | 39 film-technique prompt presets plus native Google Flow `camera_control` preset ids |
 | `flow_narrate` | Free narration audio, any length: `kokoro` (the default, a voice that runs on your computer, 28 voices and a `speed`), or `gemini` (Google AI Studio text-to-speech, with the same voices Flow has, plus a `style` note; falls back to Kokoro when the daily limit is used up) |
 | `flow_voices` | Narrator voices available, whether Kokoro's model is downloaded yet, and whether a Google key is set up |
 | `flow_captions` | Burn spoken-word captions into any video, landscape or vertical, in one of five styles, at any height and size, in normal, capital or lowercase letters, in about 100 languages; returns the transcript so a misheard word can be fixed and the call repeated (local whisper.cpp, Chrome and FFmpeg, no credits) |

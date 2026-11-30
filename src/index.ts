@@ -158,7 +158,7 @@ server.registerTool(
   {
     title: "Download existing project media",
     description:
-      "Download media that already exists in the Flow project, without regenerating it (no credits, including 1080p/2K upscales). Matches by the start of the title. `collection` fetches a whole Flow collection as ONE ZIP (originals, each under its own title): agent image batches put their images in a collection named <folder>-<job id> and download it that way.",
+      "Download media that already exists in the Flow project, without regenerating it (no credits, including 1080p/2K/4K upscales and 270p animated GIFs; 4K requires Google AI Ultra). Matches by the start of the title. `collection` fetches a whole Flow collection as ONE ZIP (originals, each under its own title): agent image batches put their images in a collection named <folder>-<job id> and download it that way.",
     inputSchema: shapes.download,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
@@ -178,15 +178,51 @@ server.registerTool(
 );
 
 server.registerTool(
+  "flow_agent_videos",
+  {
+    title: "Multi-clip video & conversational Flow Agent",
+    description:
+      "Drive Flow's own Agent mode for multi-clip video sequences (`scenes`, up to 20) or freeform conversational multi-step production / batch-editing `instructions`, with optional `references`. Spends credits without an upfront quote, so confirm with the user and pass acknowledge_cost: true. Returns a job id; use flow_wait.",
+    inputSchema: shapes.agent_videos,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  (args) => reply(core.agent_videos(args)),
+);
+
+server.registerTool(
   "flow_edit",
   {
-    title: "Edit an existing video",
+    title: "Edit, insert into, or remove from an existing video",
     description:
-      "Video-to-video edit of a clip already in the Flow project (relight, change weather/background, remove or restyle objects) using Flow's edit view. Queued like a generation; use flow_wait for the file. Spends credits without a prior quote (about 20 for a 4 s clip), so ask the user before calling.",
+      "Video-to-video edit of a clip already in the Flow project via Flow's edit view: 'restyle' (relight, change weather/background), 'insert' (insert a new object/subject with matched lighting, optionally with `reference_image`), or 'remove' (erase objects cleanly). Optionally pass `region` (normalized 0..1 box or polygon) to select an area with Flow's Lasso tool. Queued like a generation; use flow_wait for the file. Spends credits without a prior quote (about 20 for a 4 s clip), so ask the user before calling.",
     inputSchema: shapes.edit,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   (args) => reply(core.edit(args)),
+);
+
+server.registerTool(
+  "flow_image_edit",
+  {
+    title: "Edit or Lasso-inpaint an image (Nano Banana Edit)",
+    description:
+      "Precision standalone image editing & regional Lasso inpainting/removal/insertion on an existing Flow image (`asset`) or local file (`image`). Pass optional `region` (0..1 box or polygon points) to draw with Flow's Lasso tool, and optional `reference_image`. Free (0 credits). Queued like a generation; use flow_wait for the file.",
+    inputSchema: shapes.image_edit,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  (args) => reply(core.image_edit(args)),
+);
+
+server.registerTool(
+  "flow_scene",
+  {
+    title: "Drive Flow's native Scene Builder",
+    description:
+      "Automate Google Flow's native Scene Builder timeline: 'create' a scene from existing project `clips`, 'add_clips' to an existing `scene`, 'extend' a clip/scene seamlessly with Flow's Extend generator, 'jump_to' generate a narrative bridge transition/next shot, or 'download' the stitched scene MP4. 'extend' and 'jump_to' spend credits without an upfront quote and require acknowledge_cost: true. Queued; use flow_wait.",
+    inputSchema: shapes.scene,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  (args) => reply(core.scene(args)),
 );
 
 server.registerTool(
@@ -249,6 +285,63 @@ server.registerTool(
 );
 
 server.registerTool(
+  "flow_projects",
+  {
+    title: "List Flow projects",
+    description: "List existing Google Flow projects on the signed-in account (id, title, url, current) without losing your currently open project.",
+    inputSchema: shapes.projects,
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  () => reply(patient("flow_projects", core.projects())),
+);
+
+server.registerTool(
+  "flow_open_project",
+  {
+    title: "Switch to another Flow project",
+    description: "Open an existing Google Flow project in the Flow Chrome window by its `id` (UUID), `url`, or `title` prefix (from flow_projects).",
+    inputSchema: shapes.open_project,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_open_project", core.open_project(args))),
+);
+
+server.registerTool(
+  "flow_music_list",
+  {
+    title: "List Google Flow Music tracks",
+    description: "List existing tracks visible in Google Flow Music (opens/reuses a dedicated Flow Music tab without disturbing the open video project).",
+    inputSchema: shapes.music_list,
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  () => reply(patient("flow_music_list", core.music_list())),
+);
+
+server.registerTool(
+  "flow_music",
+  {
+    title: "Generate or revise music in Google Flow Music",
+    description:
+      "Generate a custom music track (or revise an existing track) in Google Flow Music (Lyria), download it into the project folder as mp3/wav/m4a for flow_assemble, and optionally split and download individual stems (`split_stems: true`).",
+    inputSchema: shapes.music,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_music", core.music(args))),
+);
+
+server.registerTool(
+  "flow_music_stems",
+  {
+    title: "Split a Flow Music track into stems",
+    description:
+      "Run Google Flow Music's Stem Split on an existing track (by title from flow_music_list) and download individual stems (vocals, drums, bass, other, instrumental) into <project>/stems/<track>/.",
+    inputSchema: shapes.music_stems,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_music_stems", core.music_stems(args))),
+);
+
+server.registerTool(
   "flow_characters",
   {
     title: "List characters",
@@ -262,13 +355,13 @@ server.registerTool(
 server.registerTool(
   "flow_techniques",
   {
-    title: "Film technique presets",
+    title: "Film technique & camera control presets",
     description:
-      "List ready-made prompt phrases for camera moves, product shots, first→last-frame transitions and image commands. Pass an id as a scene's `technique` in flow_generate.",
+      "List ready-made prompt phrases for camera moves, product shots, first→last-frame transitions and image commands (`technique` in flow_generate), plus Google Flow's native Camera Control preset ids (`camera_control` in flow_generate).",
     inputSchema: shapes.techniques,
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  (args) => reply(core.techniques(args)),
+  (args) => reply(Promise.all([core.techniques(args), core.camera_controls()]).then(([techniques, camera_controls]) => ({ techniques, camera_controls }))),
 );
 
 server.registerTool(

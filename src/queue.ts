@@ -2,6 +2,16 @@ import { randomUUID } from "node:crypto";
 
 export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
+export type DownloadQuality = "original" | "upscaled" | "1080p" | "2k" | "4k" | "gif";
+
+export interface EditRegion {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  points?: { x: number; y: number }[];
+}
+
 export interface SceneParams {
   prompt: string;
   type: "video" | "image";
@@ -11,6 +21,7 @@ export interface SceneParams {
   model?: string;
   aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4";
   variants?: number;
+  camera_control?: string;
   first_frame?: string;
   first_frame_at?: number;
   last_frame?: string;
@@ -18,7 +29,20 @@ export interface SceneParams {
   chain_from?: string;
   reference_from?: string;
   edit_asset?: string;
+  edit_mode?: "restyle" | "insert" | "remove";
+  edit_region?: EditRegion;
+  edit_reference?: string;
+  image_edit_asset?: string;
+  image_edit_file?: string;
+  image_edit_mode?: "edit" | "inpaint" | "remove" | "insert";
+  scene_action?: "create" | "add_clips" | "extend" | "jump_to" | "download";
+  scene_name?: string;
+  scene_clips?: string[];
+  scene_download?: boolean;
   agent_scenes?: string[];
+  // Multi-clip video / conversational Flow Agent runs.
+  agent_video_scenes?: string[];
+  agent_instructions?: string;
   // The scene number each agent scene is saved as. A retry of scenes 7 and 12 keeps scene-07 and scene-12; without it
   // the numbers run on from file_stem.
   agent_numbers?: number[];
@@ -32,7 +56,7 @@ export interface SceneParams {
   attach?: string[];
   continue_mode?: "exact" | "likeness";
   retries?: number;
-  download_quality?: "original" | "upscaled";
+  download_quality?: DownloadQuality;
   output_dir: string;
   file_stem: string;
 }

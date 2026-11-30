@@ -54,3 +54,36 @@ export const TECHNIQUES: Technique[] = [
 ];
 
 export const techniqueById = (id: string) => TECHNIQUES.find((t) => t.id === id);
+
+export interface CameraControl {
+  id: string;
+  label: string;
+  match: RegExp;
+  fallbackPhrase: string;
+}
+
+// Native Google Flow camera-control presets. When Flow exposes a native Camera Controls menu for the active model,
+// the driver selects the matching control directly; otherwise it falls back to appending `fallbackPhrase` to the prompt.
+export const CAMERA_CONTROLS: CameraControl[] = [
+  { id: "dolly-in", label: "Dolly in", match: /dolly\s*in|push\s*in/i, fallbackPhrase: "Smooth camera dolly in toward the subject." },
+  { id: "dolly-out", label: "Dolly out", match: /dolly\s*out|pull\s*(back|out)/i, fallbackPhrase: "Smooth camera dolly out pulling away from the subject." },
+  { id: "pan-left", label: "Pan left", match: /pan\s*left/i, fallbackPhrase: "Steady horizontal camera pan to the left." },
+  { id: "pan-right", label: "Pan right", match: /pan\s*right/i, fallbackPhrase: "Steady horizontal camera pan to the right." },
+  { id: "tilt-up", label: "Tilt up", match: /tilt\s*up/i, fallbackPhrase: "Smooth camera tilt upward." },
+  { id: "tilt-down", label: "Tilt down", match: /tilt\s*down/i, fallbackPhrase: "Smooth camera tilt downward." },
+  { id: "truck-left", label: "Move left", match: /(truck|move|track)\s*left/i, fallbackPhrase: "Camera tracks smoothly sideways to the left." },
+  { id: "truck-right", label: "Move right", match: /(truck|move|track)\s*right/i, fallbackPhrase: "Camera tracks smoothly sideways to the right." },
+  { id: "orbit-left", label: "Orbit left", match: /orbit\s*left|arc\s*left/i, fallbackPhrase: "Camera orbits smoothly to the left around the subject." },
+  { id: "orbit-right", label: "Orbit right", match: /orbit\s*right|arc\s*right/i, fallbackPhrase: "Camera orbits smoothly to the right around the subject." },
+  { id: "crane-up", label: "Crane up", match: /(crane|pedestal|jib)\s*up|rise/i, fallbackPhrase: "Camera cranes smoothly upward to a higher angle." },
+  { id: "crane-down", label: "Crane down", match: /(crane|pedestal|jib)\s*down|lower/i, fallbackPhrase: "Camera cranes smoothly downward to a lower angle." },
+  { id: "zoom-in", label: "Zoom in", match: /zoom\s*in/i, fallbackPhrase: "Smooth optical camera zoom in on the subject." },
+  { id: "zoom-out", label: "Zoom out", match: /zoom\s*out/i, fallbackPhrase: "Smooth optical camera zoom out revealing the wider scene." },
+  { id: "static", label: "Static", match: /static|locked|tripod|fixed/i, fallbackPhrase: "Locked-off static camera on a tripod with no movement." },
+  { id: "handheld", label: "Handheld", match: /handheld/i, fallbackPhrase: "Subtle natural handheld documentary camera movement." },
+  { id: "tracking", label: "Tracking", match: /track(ing)?|follow/i, fallbackPhrase: "Smooth tracking shot following the subject's motion." },
+  { id: "aerial", label: "Aerial", match: /aerial|drone/i, fallbackPhrase: "Sweeping high-angle aerial drone camera shot." },
+];
+
+export const cameraControlById = (id: string) =>
+  CAMERA_CONTROLS.find((c) => c.id === id.toLowerCase() || c.label.toLowerCase() === id.toLowerCase());

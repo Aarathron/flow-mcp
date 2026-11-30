@@ -8,6 +8,11 @@ export const PLAYBOOK = {
     "To put the spoken words on screen: FIRST call flow_transcribe on the film (with `language`), show the user the words, flag anything that looks misheard (names especially, and words run together), propose the fixes, and wait for the user to confirm or correct them. Only then call flow_captions once, passing the agreed words as `text` (style bold for short-form, clean for subtitles).",
     "If an image batch finishes with \"still failed: scene ...\" in its note, call flow_retry with its job id: only those images are made again, under their own scene numbers.",
     "No call blocks for more than about 45 s. A reply with still_working and a task_id means Flow is still busy with it: pass the task_id to flow_wait, and never repeat the call.",
+    "Use flow_projects and flow_open_project to list and switch between Flow projects without clicking in Chrome.",
+    "Use flow_music and flow_music_stems to generate custom soundtracks or split stems (vocals/drums/bass/other) in Google Flow Music, then pass the downloaded audio to flow_assemble.",
+    "Use flow_scene to drive Flow's native Scene Builder (create scenes, add clips, Extend, Jump To, or download the stitched MP4). Ask the user before calling paid actions (extend, jump_to, flow_agent_videos, flow_edit).",
+    "Use flow_image_edit for free Nano Banana image edits and regional Lasso inpainting/removal; use flow_edit with mode 'restyle' | 'insert' | 'remove' and optional `region` / `reference_image` for video edits.",
+    "Pass `camera_control` (from flow_techniques) on video scenes to use Flow's native Camera Controls UI (with automatic prompt fallback), and pass `download_quality`: 'original' | '1080p' | '2k' | '4k' | 'gif' (4K requires Google AI Ultra).",
   ],
   models: {
     "Omni 1.2 Flash": "Flow's default video model since 2026-11-21: better character and scene consistency, fewer jump cuts. Any length from 3 to 15 s. 720p costs 3 credits a second up to 10 s, then 6 a second (4 s = 12, 8 s = 24, 10 s = 30, 15 s = 60); 360p costs a third of that (10 s = 10, 15 s = 20). Size each clip to its words: past 10 s every second costs double. A 10 s clip is above the default max_credits of 25, so raise it (with the user's OK) or use 360p for drafts.",

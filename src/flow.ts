@@ -2,9 +2,12 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, 
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import type { Locator, Page } from "playwright-core";
-import { HOME_DIR, getFlowPage, inEnglish } from "./chrome.js";
-import type { Job } from "./queue.js";
+import { FLOW_URL, HOME_DIR, getFlowPage, inEnglish } from "./chrome.js";
+import type { DownloadQuality, EditRegion, Job } from "./queue.js";
 import { extractZip } from "./platform.js";
+import { cameraControlById } from "./techniques.js";
+
+export type { DownloadQuality, EditRegion };
 
 export interface FlowState {
   url: string;
@@ -530,7 +533,37 @@ async function typePrompt(page: Page, prompt: string): Promise<void> {
   await pause(page, 500);
 }
 
-export type DownloadQuality = "original" | "upscaled";
+// Attempts to apply Flow's native Camera Controls UI for a video scene. If the active model or composer view does not
+// expose a native camera-control menu (or does not list the requested move), returns applied: false so the caller can
+// fall back to appending the matching camera phrase to the prompt.
+async function applyCameraControl(page: Page, control: string): Promise<{ applied: boolean; label?: string; available?: string[] }> {
+  const preset = cameraControlById(control);
+  const matcher = preset?.match ?? new RegExp(escapeRe(control.trim()), "i");
+  const trigger = page
+    .locator("flow-base-prompt-box, .cdk-overlay-pane")
+    .getByRole("button", { name: /camera(\s*(control|motion|movement|angle|path))?/i })
+    .first();
+  if (!(await trigger.isVisible().catch(() => false))) return { applied: false };
+  await trigger.click({ timeout: 5000 }).catch(() => {});
+  await pause(page, 500);
+  const options = page.locator(".cdk-overlay-container").locator('[role="menuitem"], [role="option"], [role="radio"], button');
+  const count = await options.count().catch(() => 0);
+  if (!count) {
+    await page.keyboard.press("Escape").catch(() => {});
+    return { applied: false };
+  }
+  const labels = (await options.evaluateAll((els) => els.map((e) => (e.getAttribute("aria-label") || e.textContent || "").replace(/\s+/g, " ").trim()))).filter(Boolean);
+  const idx = labels.findIndex((l) => matcher.test(l));
+  if (idx < 0) {
+    await page.keyboard.press("Escape").catch(() => {});
+    await clearBackdrops(page);
+    return { applied: false, available: labels };
+  }
+  await options.nth(idx).click({ timeout: 5000 }).catch(() => {});
+  await pause(page, 400);
+  await clearBackdrops(page);
+  return { applied: true, label: labels[idx], available: labels };
+}
 
 export async function downloadMedia(page: Page, mediaId: string, targetStem: string, quality: DownloadQuality = "original"): Promise<string[]> {
   // A tile that has just finished rendering is still settling and the grid re-renders around it, so give it a moment.
@@ -575,7 +608,7 @@ let downloadsReady = false;
 
 // Playwright keeps a download in a per-connection temp file it can delete from under us; pointing Chrome itself at a
 // directory we own makes the bytes ours the moment they land.
-async function useOwnDownloadDir(page: Page): Promise<void> {
+export async function useOwnDownloadDir(page: Page): Promise<void> {
   // Setting this once per process was not enough: another CDP client attaching resets it browser-wide, and Chrome
   // quietly goes back to ~/Downloads. Every file we "could not download" tonight was sitting there the whole time,
   // so this is re-asserted before every single download rather than cached behind a flag.
@@ -589,14 +622,14 @@ async function useOwnDownloadDir(page: Page): Promise<void> {
 const SYSTEM_DOWNLOADS = join(homedir(), "Downloads");
 
 // Everything already sitting in either folder, so a new arrival can be told apart from what was there before.
-function downloadsNow(): Set<string> {
+export function downloadsNow(): Set<string> {
   const seen = new Set<string>();
   for (const dir of [DOWNLOAD_DIR, SYSTEM_DOWNLOADS]) if (existsSync(dir)) for (const f of readdirSync(dir)) seen.add(`${dir}/${f}`);
   return seen;
 }
 
 // Waits for a file to finish arriving in our download directory and returns it.
-async function waitForDownloadedFile(page: Page, before: Set<string>, timeoutMs: number): Promise<string> {
+export async function waitForDownloadedFile(page: Page, before: Set<string>, timeoutMs: number): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   let stable: { path: string; size: number } | undefined;
   while (Date.now() < deadline) {
@@ -637,7 +670,7 @@ async function hoverTile(page: Page, tile: Locator, settleMs = 900): Promise<voi
 // Chrome's "allowAndName" writes each download under a bare id with NO extension, so there is nothing to copy from
 // the filename and everything was landing as .mp4 - including stills, which arrived as clip-01.mp4. Read the first
 // bytes instead and name the file after what it actually is.
-function extensionOf(file: string): string {
+export function extensionOf(file: string): string {
   const head = Buffer.alloc(12);
   const fd = openSync(file, "r");
   try {
@@ -648,7 +681,14 @@ function extensionOf(file: string): string {
   if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return ".jpeg";
   if (head[0] === 0x89 && head.subarray(1, 4).toString("latin1") === "PNG") return ".png";
   if (head.subarray(0, 4).toString("latin1") === "RIFF" && head.subarray(8, 12).toString("latin1") === "WEBP") return ".webp";
-  if (head.subarray(4, 8).toString("latin1") === "ftyp") return ".mp4";
+  if (head.subarray(0, 4).toString("latin1") === "RIFF" && head.subarray(8, 12).toString("latin1") === "WAVE") return ".wav";
+  if (head.subarray(0, 4).toString("latin1") === "fLaC") return ".flac";
+  if (head.subarray(0, 4).toString("latin1") === "OggS") return ".ogg";
+  if (head.subarray(0, 3).toString("latin1") === "ID3" || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)) return ".mp3";
+  if (head.subarray(4, 8).toString("latin1") === "ftyp") {
+    const brand = head.subarray(8, 12).toString("latin1");
+    return brand.startsWith("M4A") ? ".m4a" : ".mp4";
+  }
   if (head.subarray(0, 4).toString("latin1") === "GIF8") return ".gif";
   // Flow hands back a ZIP when one tile holds several takes (a generation made at x2-x4): the takes come bundled.
   if (head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04) return ".zip";
@@ -1027,15 +1067,49 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
         throw new Error(items.length ? `Flow's tile menu has no Download item. It offered: ${items.join(" | ")}` : "Flow's tile menu did not open.");
       }
       await download.click({ timeout: 10_000 });
-      // Size submenu: "720p Original size" / "1K Original size", or the best upscale the plan allows.
-      const original = page.getByRole("menuitem", { name: /original/i }).first();
-      if (await original.waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) {
-        const upscaled = page.locator('[role="menuitem"]:not([aria-disabled="true"]):not([disabled])').filter({ hasText: /upscaled/i }).first();
-        const wanted = quality === "upscaled" && (await upscaled.isVisible().catch(() => false)) ? upscaled : original;
-        await wanted.click();
+      // Size/format submenu: e.g. "720p Original size", "1080p Upscaled", "4K Upscaled" (Ultra), "270p Animated GIF",
+      // "1K Original size", "2K Upscaled". Inspect all entries so explicit formats (4k, gif, 1080p, 2k) select the
+      // right option or report clearly when a plan disables 4K.
+      const submenu = page.locator('[role="menuitem"]');
+      if (await page.getByRole("menuitem", { name: /original|upscaled|gif|\b[124]k\b|1080p/i }).first().waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) {
+        const entries = await submenu.evaluateAll((ms) =>
+          ms.map((m, i) => ({
+            i,
+            text: (m.textContent ?? "").replace(/\s+/g, " ").trim(),
+            disabled: m.getAttribute("aria-disabled") === "true" || (m as HTMLButtonElement).disabled === true,
+          })),
+        );
+        const matchers: Record<DownloadQuality, RegExp> = {
+          original: /original/i,
+          upscaled: /upscaled/i,
+          "1080p": /\b1080p\b/i,
+          "2k": /\b2k\b/i,
+          "4k": /\b4k\b/i,
+          gif: /animated\s+gif|\bgif\b/i,
+        };
+        const re = matchers[quality];
+        const enabledMatch = entries.find((e) => !e.disabled && re.test(e.text));
+        const anyMatch = entries.find((e) => re.test(e.text));
+        if (enabledMatch) {
+          await submenu.nth(enabledMatch.i).click();
+        } else if (anyMatch && anyMatch.disabled) {
+          await page.keyboard.press("Escape").catch(() => {});
+          const available = entries.filter((e) => !e.disabled).map((e) => e.text).join(" | ") || "none";
+          throw new Error(
+            `Flow's "${anyMatch.text}" download is disabled on this account${quality === "4k" ? " (4K upscaling requires Google AI Ultra)" : ""}. Enabled options: ${available}.`,
+          );
+        } else if (quality === "upscaled") {
+          const orig = entries.find((e) => !e.disabled && /original/i.test(e.text));
+          if (orig) await submenu.nth(orig.i).click();
+        } else {
+          await page.keyboard.press("Escape").catch(() => {});
+          const offered = entries.map((e) => `${e.text}${e.disabled ? " (disabled)" : ""}`).join(" | ");
+          throw new Error(`Flow's download menu has no "${quality}" option for this item. It offered: ${offered}.`);
+        }
       }
-      // Upscales are rendered on demand, so they can take minutes to appear.
-      const file = await waitForDownloadedFile(page, before, quality === "upscaled" ? 600_000 : 180_000);
+      // Upscales (1080p / 2K / 4K) are rendered on demand, so they can take minutes to appear.
+      const slow = quality === "upscaled" || quality === "1080p" || quality === "2k" || quality === "4k";
+      const file = await waitForDownloadedFile(page, before, slow ? 600_000 : 180_000);
       const kind = extensionOf(file);
       let saved: string[];
       if (kind === ".zip") saved = unpackTakes(file, targetStem);
@@ -1174,7 +1248,20 @@ export async function runGeneration(job: Job): Promise<string[]> {
     if (attached < wanted) throw new Error(`Only ${attached} of ${wanted} reference image(s) attached in Flow; nothing was generated.`);
   }
 
-  await typePrompt(page, s.prompt);
+  let finalPrompt = s.prompt;
+  if (s.type === "video" && s.camera_control) {
+    const cam = await applyCameraControl(page, s.camera_control);
+    if (cam.applied) {
+      job.note = [job.note, `camera control: ${cam.label} (Flow native)`].filter(Boolean).join(" · ");
+    } else {
+      const preset = cameraControlById(s.camera_control);
+      const phrase = preset ? preset.fallbackPhrase : `Camera movement: ${s.camera_control}.`;
+      finalPrompt = `${finalPrompt.trim()} ${phrase}`;
+      job.note = [job.note, `camera control: ${s.camera_control} (prompt fallback; native UI not shown)`].filter(Boolean).join(" · ");
+    }
+  }
+
+  await typePrompt(page, finalPrompt);
   const start = page.getByRole("button", { name: "Start generation" });
   if (!(await start.isEnabled())) throw new Error("Flow's Start generation button is disabled; the prompt or inputs were not accepted.");
   await scrollToTop(page);
@@ -1614,17 +1701,66 @@ export async function createCharacter(c: CharacterParams, job?: Job): Promise<{ 
 
 const EDIT_TIMEOUT_MS = 10 * 60_000;
 
-// Video-to-video edit in Flow's edit view ("make it sunset", "remove the cup"). Flow shows no quote here, so the
-// cost is measured from the balance instead (a 4 s Omni clip cost 20 credits). The result is a new tile.
+// Activates Flow's Lasso / region-selection tool and drags a normalized (0..1) box or polygon across the preview canvas.
+// Returns whether a Lasso tool button was found and drawn on; callers can note or require it depending on the mode.
+async function drawLassoRegion(page: Page, canvas: Locator, region: EditRegion): Promise<{ drawn: boolean; available?: string[] }> {
+  const lasso = page.getByRole("button", { name: /lasso|select(\s*(area|region|object))?|mask|brush/i }).first();
+  if (!(await lasso.isVisible().catch(() => false))) {
+    const buttons = await page
+      .locator("main button, [role='toolbar'] button")
+      .evaluateAll((bs) => bs.map((b) => (b.getAttribute("aria-label") || b.textContent || "").replace(/\s+/g, " ").trim()).filter(Boolean))
+      .catch(() => []);
+    return { drawn: false, available: [...new Set(buttons)].slice(0, 20) };
+  }
+  const pressed = await lasso.getAttribute("aria-pressed").catch(() => null);
+  if (pressed !== "true") {
+    await lasso.click({ timeout: 5000 }).catch(() => {});
+    await pause(page, 500);
+  }
+  const box = await canvas.boundingBox();
+  if (!box || box.width < 10 || box.height < 10) return { drawn: false };
+  const clamp = (v: number) => Math.max(0.01, Math.min(0.99, v));
+  let pts: { x: number; y: number }[];
+  if (region.points && region.points.length >= 3) {
+    pts = region.points.map((p) => ({ x: box.x + clamp(p.x) * box.width, y: box.y + clamp(p.y) * box.height }));
+    pts.push(pts[0]);
+  } else {
+    const x0 = clamp(region.x ?? 0.25);
+    const y0 = clamp(region.y ?? 0.25);
+    const w = Math.max(0.05, Math.min(1 - x0, region.width ?? 0.5));
+    const h = Math.max(0.05, Math.min(1 - y0, region.height ?? 0.5));
+    pts = [
+      { x: box.x + x0 * box.width, y: box.y + y0 * box.height },
+      { x: box.x + (x0 + w) * box.width, y: box.y + y0 * box.height },
+      { x: box.x + (x0 + w) * box.width, y: box.y + (y0 + h) * box.height },
+      { x: box.x + x0 * box.width, y: box.y + (y0 + h) * box.height },
+      { x: box.x + x0 * box.width, y: box.y + y0 * box.height },
+    ];
+  }
+  await page.mouse.move(pts[0].x, pts[0].y);
+  await page.mouse.down();
+  for (let i = 1; i < pts.length; i++) {
+    await page.mouse.move(pts[i].x, pts[i].y, { steps: 10 });
+  }
+  await page.mouse.up();
+  await pause(page, 700);
+  return { drawn: true };
+}
+
+// Video-to-video edit in Flow's edit view ("restyle", "insert" an object/subject, or "remove" an object, with optional
+// Lasso region selection and reference image). Flow shows no quote here, so cost is measured from the balance delta.
 export async function runEdit(job: Job): Promise<string[]> {
   const state = await getFlowState();
   if (!state.signedIn || !state.inProject) throw new Error(state.hint);
   const page = await getFlowPage();
   const s = job.params;
   const title = s.edit_asset!;
+  const mode = s.edit_mode ?? "restyle";
 
   await ensureProjectGrid(page);
   const balance = await readCredits(page).catch(() => undefined);
+  // Upload any reference image BEFORE opening the edit view (the Add media upload button lives on the project grid).
+  const uploadedRef = s.edit_reference ? await uploadAsset(page, job, s.edit_reference, "editref") : undefined;
   // New tiles always appear at the top, so the "before" snapshot is taken there, ahead of the search: scrolling
   // back to the top after the scan would unmount the tile we are about to click (the grid is virtualised).
   const before = await mediaIds(page);
@@ -1638,11 +1774,45 @@ export async function runEdit(job: Job): Promise<string[]> {
   await page.waitForURL(/\/edit\//, { timeout: 20_000 });
   await pause(page, 2500);
 
+  // Switch to Insert / Remove mode tab or button when Flow offers dedicated controls in the edit view.
+  if (mode === "insert" || mode === "remove") {
+    const modeRe = mode === "insert" ? /^insert(\s+object)?$/i : /^remove(\s+object)?$/i;
+    const modeBtn = page.getByRole("tab", { name: modeRe }).or(page.getByRole("button", { name: modeRe })).first();
+    if (await modeBtn.isVisible().catch(() => false)) {
+      await modeBtn.click({ timeout: 5000 }).catch(() => {});
+      await pause(page, 800);
+      job.note = [job.note, `edit mode: ${mode} (Flow UI)`].filter(Boolean).join(" · ");
+    } else {
+      job.note = [job.note, `edit mode: ${mode} (via prompt)`].filter(Boolean).join(" · ");
+    }
+  }
+
+  if (s.edit_region) {
+    const canvas = page.locator("main canvas, main video, main img").first();
+    const lasso = await drawLassoRegion(page, canvas, s.edit_region);
+    job.note = [job.note, lasso.drawn ? "region selected with Lasso" : "Lasso control not found in this view; applied prompt without mask"].filter(Boolean).join(" · ");
+  }
+
+  if (uploadedRef) {
+    const opener = page.getByRole("button", { name: /add ingredients|add reference|add media/i }).first();
+    if (await opener.isVisible().catch(() => false)) {
+      await attachAsset(page, opener, uploadedRef);
+    } else {
+      job.note = [job.note, `reference "${uploadedRef}" could not be attached in this edit view`].filter(Boolean).join(" · ");
+    }
+  }
+
   const box = page.locator(".ProseMirror").last();
   await box.click();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Delete");
-  const prompt = s.prompt.replace(/\s*\n+\s*/g, " ").trim();
+  const cleanPrompt = s.prompt.replace(/\s*\n+\s*/g, " ").trim();
+  const prompt =
+    mode === "insert" && !/^insert\b/i.test(cleanPrompt)
+      ? `Insert into the scene, matching lighting, shadows and perspective: ${cleanPrompt}`
+      : mode === "remove" && !/^remove\b/i.test(cleanPrompt)
+        ? `Remove cleanly and fill the background naturally: ${cleanPrompt}`
+        : cleanPrompt;
   await page.keyboard.type(prompt, { delay: 8 });
   await pause(page, 600);
   const start = page.getByRole("button", { name: "Start generation" });
@@ -1676,6 +1846,116 @@ export async function runEdit(job: Job): Promise<string[]> {
   return saved;
 }
 
+// Standalone image editing & Lasso regional inpainting (Nano Banana Edit, 0 credits). Opens an existing project image
+// (or uploads a local image first), optionally selects a region with Flow's Lasso tool, and generates the edited still.
+export async function runImageEdit(job: Job): Promise<string[]> {
+  const state = await getFlowState();
+  if (!state.signedIn || !state.inProject) throw new Error(state.hint);
+  const page = await getFlowPage();
+  const s = job.params;
+  const mode = s.image_edit_mode ?? "edit";
+
+  await ensureProjectGrid(page);
+  let targetTitle = s.image_edit_asset;
+  if (!targetTitle && s.image_edit_file) {
+    job.progress = "uploading image";
+    targetTitle = await uploadAsset(page, job, s.image_edit_file, "imgedit");
+  }
+  if (!targetTitle) throw new Error("Pass either `asset` (project image title) or `image` (local file path).");
+  const uploadedRef = s.edit_reference ? await uploadAsset(page, job, s.edit_reference, "imgref") : undefined;
+
+  const before = await mediaIds(page);
+  const matches = (a: FlowAsset) => a.kind === "image" && a.name.toLowerCase().startsWith(targetTitle!.toLowerCase());
+  const found = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
+  if (!found) throw new Error(`No image whose title starts with "${targetTitle}". Use flow_assets to list titles.`);
+
+  const tile = tileOf(page, found);
+  await tile.scrollIntoViewIfNeeded();
+  await hoverTile(page, tile);
+  // Prefer tile click to open the image editor; fall back to tile menu -> Edit if clicking only previews.
+  await tile.click();
+  await pause(page, 2000);
+  const inEditor = await page.locator(".ProseMirror").last().isVisible().catch(() => false);
+  if (!inEditor) {
+    const editBtn = page.getByRole("button", { name: /^edit(\s+image)?$/i }).first();
+    if (await editBtn.isVisible().catch(() => false)) {
+      await editBtn.click({ timeout: 5000 }).catch(() => {});
+      await pause(page, 1500);
+    }
+  }
+
+  if (s.edit_region) {
+    const canvas = page.locator("main canvas, main img[alt*='Generated'], main img").first();
+    const lasso = await drawLassoRegion(page, canvas, s.edit_region);
+    job.note = [
+      job.note,
+      lasso.drawn
+        ? "region selected with Lasso"
+        : `Lasso tool was not visible in this image view (controls seen: ${(lasso.available ?? []).join(", ") || "none"}); applied full-image edit`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+
+  if (uploadedRef) {
+    const opener = page.getByRole("button", { name: /add ingredients|add reference|add media/i }).first();
+    if (await opener.isVisible().catch(() => false)) {
+      await attachAsset(page, opener, uploadedRef);
+    }
+  }
+
+  const box = page.locator(".ProseMirror").last();
+  if (!(await box.isVisible().catch(() => false))) {
+    await ensureProjectGrid(page).catch(() => {});
+    throw new Error(`Could not open Flow's image editor for "${found.name}". Open the image in Flow to verify its Edit view.`);
+  }
+  await box.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  const cleanPrompt = s.prompt.replace(/\s*\n+\s*/g, " ").trim();
+  const prompt =
+    mode === "remove" && !/^remove\b/i.test(cleanPrompt)
+      ? `Remove cleanly and preserve everything else unchanged: ${cleanPrompt}`
+      : mode === "insert" && !/^insert\b/i.test(cleanPrompt)
+        ? `Insert naturally matching lighting and style, keeping the rest unchanged: ${cleanPrompt}`
+        : cleanPrompt;
+  await page.keyboard.type(prompt, { delay: 8 });
+  await pause(page, 500);
+
+  const start = page.getByRole("button", { name: "Start generation" });
+  if (!(await start.isEnabled())) throw new Error("Flow did not accept the image edit prompt (Start generation stayed disabled).");
+  await start.click();
+
+  const deadline = Date.now() + IMAGE_TIMEOUT_MS;
+  let seenProgress = false;
+  for (;;) {
+    await pause(page, 2500);
+    const text = await page.locator("main").first().innerText().catch(() => "");
+    const pct = text.match(/(\d+)%/)?.[0];
+    job.progress = pct;
+    if (pct) seenProgress = true;
+    else if (seenProgress) break;
+    // Some image edit views immediately add a tile to the grid without showing NN% in main.
+    if (Date.now() > deadline - IMAGE_TIMEOUT_MS + 12_000 && !pct) {
+      const doneBtn = page.getByRole("button", { name: /download image/i }).first();
+      if (await doneBtn.isVisible().catch(() => false)) break;
+    }
+    if (Date.now() > deadline) throw new Error("Timed out waiting for Flow to finish editing the image.");
+  }
+  job.progress = undefined;
+
+  const back = page.getByRole("button", { name: "Back button to go to previous page" });
+  if (await back.isVisible().catch(() => false)) {
+    await back.click().catch(() => {});
+    await pause(page, 2000);
+  }
+  await ensureProjectGrid(page);
+  const fresh = await waitForNewMedia(page, before, 1, 60_000, job, "image");
+  mkdirSync(s.output_dir, { recursive: true });
+  job.credits = 0;
+  return downloadMedia(page, fresh[0], join(s.output_dir, s.file_stem), s.download_quality);
+}
+
 // The agent session panel hides the composer, so a toggle attempted underneath it does nothing at all. Leaving agent
 // mode on then breaks the NEXT job, which expects the plain composer - a free character build failed that way. So this
 // confirms the toggle actually landed rather than assuming the click worked.
@@ -1700,7 +1980,12 @@ async function setAgentMode(page: Page, on: boolean): Promise<void> {
 }
 
 // "Never" lets the agent generate without asking; it is switched back to "Always" as soon as the batch ends.
-async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAspect?: string): Promise<void> {
+async function setAgentSettings(
+  page: Page,
+  confirm: "Always" | "Never",
+  imageAspect?: string,
+  videoDefaults?: { aspect?: string; resolution?: "360p" | "720p"; variants?: number },
+): Promise<void> {
   // Scoped to the prompt box: Flow added a second "Settings" button to the top bar ("View settings", seen 2026-10-13),
   // and an unscoped lookup matched both and failed every agent batch.
   // Renamed "Settings" -> "Agent settings" on 2026-11-21; either name works.
@@ -1720,6 +2005,30 @@ async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAs
       await panel.getByRole("radio", { name: imageAspect, exact: true }).first().click();
       await panel.getByRole("radio", { name: "x1", exact: true }).first().click();
       await pickAgentImageModel(page);
+      const back = panel.getByRole("button", { name: "Back", exact: true });
+      if (videoDefaults && (await back.isVisible().catch(() => false))) {
+        await back.click().catch(() => {});
+        await pause(page, 600);
+      }
+    }
+    if (videoDefaults) {
+      const vDefaults = panel.getByRole("button", { name: /^Video defaults/ });
+      if (await vDefaults.isVisible().catch(() => false)) {
+        await vDefaults.click();
+        await page.getByRole("heading", { name: "Video defaults" }).waitFor({ state: "visible", timeout: 8000 }).catch(() => {});
+        if (videoDefaults.aspect) {
+          const r = panel.getByRole("radio", { name: videoDefaults.aspect, exact: true }).first();
+          if (await r.isVisible().catch(() => false)) await r.click().catch(() => {});
+        }
+        if (videoDefaults.resolution) {
+          const r = panel.getByRole("radio", { name: new RegExp(`^${videoDefaults.resolution}`) }).first();
+          if (await r.isVisible().catch(() => false)) await r.click().catch(() => {});
+        }
+        if (videoDefaults.variants) {
+          const r = panel.getByRole("radio", { name: `x${videoDefaults.variants}`, exact: true }).first();
+          if (await r.isVisible().catch(() => false)) await r.click().catch(() => {});
+        }
+      }
     }
     await pause(page, 300);
     // The old panel had a Save button; the new one saves as you go.
@@ -2275,4 +2584,503 @@ export async function createProject(title?: string): Promise<{ id: string; url: 
   }
   const shown = (await name.inputValue().catch(() => "")) || title || "";
   return { id, url: `https://flow.google.com/project/${id}`, title: shown };
+}
+
+export interface FlowProject {
+  id: string;
+  title: string;
+  url: string;
+  current: boolean;
+}
+
+// Lists Flow projects from Flow's home page, then returns to whichever project was open before so the workspace stays intact.
+export async function listProjects(): Promise<FlowProject[]> {
+  const page = await getFlowPage();
+  const prevUrl = page.url();
+  const currentId = prevUrl.match(/\/project\/([0-9a-f-]{36})/)?.[1];
+  if (!/\/about|accounts\.google\.com/.test(prevUrl)) {
+    await page.goto(inEnglish(FLOW_URL), { waitUntil: "domcontentloaded" });
+    await page.locator('a[href*="/project/"], button:has-text("New project")').first().waitFor({ state: "visible", timeout: 20_000 }).catch(() => {});
+    await pause(page, 1500);
+  }
+  const urlNow = page.url();
+  if (/\/about|accounts\.google\.com/.test(urlNow)) {
+    throw new Error("Not signed in. Run `npm run login` and sign in to Google in the Flow Chrome window.");
+  }
+  const found = await page.evaluate((curId) => {
+    const out = new Map<string, { id: string; title: string; url: string; current: boolean }>();
+    const clean = (s: string) =>
+      s
+        .replace(/\b(more_vert|movie|folder|video_library|schedule|edit|delete|add)\b/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    for (const a of document.querySelectorAll('a[href*="/project/"]')) {
+      const href = a.getAttribute("href") ?? "";
+      const id = href.match(/\/project\/([0-9a-f-]{36})/)?.[1];
+      if (!id || out.has(id)) continue;
+      const label = clean(a.getAttribute("aria-label") || (a as HTMLElement).innerText || "");
+      out.set(id, { id, title: label || id, url: `https://flow.google.com/project/${id}`, current: id === curId });
+    }
+    return [...out.values()];
+  }, currentId);
+  if (currentId) {
+    await page.goto(inEnglish(prevUrl), { waitUntil: "domcontentloaded" }).catch(() => {});
+    await pause(page, 1000);
+  }
+  return found;
+}
+
+// Switches the open Flow Chrome tab to an existing project by UUID, full project URL, or title prefix.
+export async function openProject(target: { id?: string; title?: string; url?: string }): Promise<FlowProject> {
+  const page = await getFlowPage();
+  let id = target.id?.trim();
+  if (!id && target.url) id = target.url.match(/\/project\/([0-9a-f-]{36})/)?.[1];
+  let matchedTitle = "";
+  if (!id && target.title?.trim()) {
+    const projects = await listProjects();
+    const q = target.title.trim().toLowerCase();
+    const exact = projects.filter((p) => p.title.toLowerCase() === q);
+    const hits = exact.length ? exact : projects.filter((p) => p.title.toLowerCase().startsWith(q) || p.title.toLowerCase().includes(q));
+    if (!hits.length) {
+      throw new Error(`No Flow project matching "${target.title}". Available: ${projects.map((p) => p.title).join(", ") || "none"}`);
+    }
+    if (hits.length > 1) {
+      throw new Error(`Multiple Flow projects match "${target.title}": ${hits.map((p) => `${p.title} (${p.id})`).join("; ")}. Pass the project id.`);
+    }
+    id = hits[0].id;
+    matchedTitle = hits[0].title;
+  }
+  if (!id || !/^[0-9a-f-]{36}$/i.test(id)) {
+    throw new Error("Pass a valid project `id` (UUID), `url`, or `title`. Call flow_projects to list projects.");
+  }
+  const url = `https://flow.google.com/project/${id}`;
+  await page.goto(inEnglish(url), { waitUntil: "domcontentloaded" });
+  await pause(page, 2500);
+  if (/\/about|accounts\.google\.com/.test(page.url())) {
+    throw new Error("Not signed in. Run `npm run login` and sign in to Google in the Flow Chrome window.");
+  }
+  if (!page.url().includes(`/project/${id}`)) {
+    throw new Error(`Flow did not open project ${id} (landed on ${page.url()}). Check the project id with flow_projects.`);
+  }
+  const box = page.getByRole("textbox", { name: "Editable text" }).first();
+  const shown = (await box.inputValue().catch(() => "")) || matchedTitle || id;
+  return { id, title: shown, url, current: true };
+}
+
+// Drives Flow Agent for multi-clip video sequences or freeform conversational video/batch workflows.
+// Unlike flow_agent_images, this spends Flow credits without an upfront quote, so callers enforce acknowledge_cost.
+export async function runAgentVideos(job: Job): Promise<string[]> {
+  const state = await getFlowState();
+  if (!state.signedIn || !state.inProject) throw new Error(state.hint);
+  const page = await getFlowPage();
+  const s = job.params;
+  const scenes = s.agent_video_scenes ?? [];
+  const instructions = s.agent_instructions?.trim() ?? "";
+  if (!scenes.length && !instructions) throw new Error("Give either `scenes` (video descriptions) or `instructions` for Flow Agent.");
+
+  await ensureProjectGrid(page);
+  const balance = await readCredits(page).catch(() => undefined);
+  const seenBefore = await scanGrid(page);
+  const beforeIds = new Set<string>(seenBefore.map((a) => a.id).filter((v): v is string => Boolean(v)));
+  const beforeNames = new Set<string>(seenBefore.map((a) => a.name));
+  const files: string[] = [];
+  let agentReply = "";
+
+  try {
+    if (s.agent_refs?.length && !s.agent_ref_assets?.length) {
+      await setAgentMode(page, false);
+      const assets: string[] = [];
+      for (const [k, r] of s.agent_refs.entries()) {
+        step(job, `uploading reference ${k + 1} of ${s.agent_refs.length} (${r.name})`);
+        const label = r.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || `ref${k + 1}`;
+        assets.push(await uploadAsset(page, job, r.image, label));
+      }
+      s.agent_ref_assets = assets;
+    }
+
+    step(job, "switching Flow Agent on");
+    await setAgentMode(page, true);
+    step(job, "configuring Flow Agent video defaults");
+    await setAgentSettings(page, "Never", undefined, {
+      aspect: s.aspect_ratio ?? "16:9",
+      resolution: s.resolution,
+      variants: s.variants ?? 1,
+    });
+    await scrollToTop(page);
+
+    const clear = page.getByRole("button", { name: "Clear prompt" });
+    if (await clear.isVisible().catch(() => false)) await clear.click();
+
+    const refs = s.agent_refs ?? [];
+    const assets = s.agent_ref_assets ?? [];
+    if (refs.length) {
+      for (const [k, name] of assets.entries()) {
+        step(job, `attaching reference ${k + 1} of ${assets.length}`);
+        await attachAsset(page, page.getByRole("button", { name: "Add ingredients to the prompt box" }), name);
+        await pause(page, 700);
+      }
+    }
+
+    const legend = refs.length
+      ? ` The ${refs.length} attached reference(s) are: ${refs.map((r, k) => `${assets[k] ?? `reference ${k + 1}`} is ${r.name}`).join("; ")}. Keep them consistent across every clip.`
+      : "";
+    const specs = [
+      s.aspect_ratio ? `${s.aspect_ratio} aspect ratio` : "",
+      s.resolution ? `${s.resolution} resolution` : "",
+      s.duration ? `${s.duration}s per clip` : "",
+      s.model ? `use ${s.model}` : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
+
+    let ask: string;
+    if (scenes.length) {
+      const script = scenes
+        .map((sc, i) => {
+          const uses = s.agent_scene_refs?.[i];
+          const tag = !refs.length || !uses ? "" : uses.length ? ` (use references: ${uses.join(", ")})` : " (no reference)";
+          return `Clip ${i + 1}${tag}: ${sc.replace(/\s*\n+\s*/g, " ").trim()}`;
+        })
+        .join(" ");
+      ask =
+        `Generate ${scenes.length} video clip(s), one video per clip, in order.${specs ? ` Settings: ${specs}.` : ""} ` +
+        `No subtitles or text on screen unless explicitly requested. Do not ask clarifying questions; generate them now.${legend}` +
+        `${instructions ? ` Additional direction: ${instructions}` : ""} ${script}`;
+    } else {
+      ask = `${instructions}${specs ? ` (${specs})` : ""}${legend} Execute now without asking for confirmation.`;
+    }
+
+    await page.locator(".ProseMirror").first().click();
+    await page.keyboard.insertText(ask);
+    await pause(page, 800);
+    const start = page.getByRole("button", { name: "Start generation" });
+    if (!(await start.isEnabled())) throw new Error("Flow Agent did not accept the video request (Start generation stayed disabled).");
+    const textBefore = new Set((await page.locator("body").innerText().catch(() => "")).split("\n").map((l) => l.trim()));
+    await start.click();
+
+    const expectedCount = Math.max(1, scenes.length);
+    const deadline = Date.now() + Math.min(30 * 60_000, VIDEO_TIMEOUT_MS + expectedCount * 2 * 60_000);
+    const stop = page.getByRole("button", { name: "Stop", exact: true });
+    let idleSince = 0;
+    let answeredQuestion = false;
+    for (;;) {
+      await pause(page, 4000);
+      const main = await page.locator("main").first().innerText().catch(() => "");
+      const pending = main.match(/\d+%/g) ?? [];
+      const working = pending.length > 0 || (await stop.isVisible().catch(() => false));
+      step(job, working ? (pending.length ? `${pending.length} video(s) rendering (${pending.slice(0, 4).join(", ")})` : "Flow Agent is working") : "Flow Agent finished");
+      if (!working && !answeredQuestion && /would you like me to|shall i proceed|confirm|which option/i.test(main)) {
+        answeredQuestion = true;
+        step(job, "confirming Flow Agent plan");
+        await typePrompt(page, "Proceed and generate all the videos now as requested.");
+        await page.keyboard.press("Enter");
+        idleSince = 0;
+        continue;
+      }
+      if (working) idleSince = 0;
+      else if (!idleSince) idleSince = Date.now();
+      else if (Date.now() - idleSince > 10_000) break;
+      if (Date.now() > deadline) {
+        if (await stop.isVisible().catch(() => false)) await stop.click().catch(() => {});
+        await pause(page, 2000);
+        break;
+      }
+    }
+
+    agentReply = (await page.locator("body").innerText().catch(() => ""))
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 20 && !textBefore.has(l) && !/^\d+%/.test(l) && !l.startsWith("Generate "))
+      .join(" ")
+      .slice(0, 600);
+
+    await closeAgentSession(page).catch(() => {});
+    await ensureProjectGrid(page);
+    await pause(page, 2000);
+
+    const fresh = (await scanGrid(page)).filter(
+      (t) => t.kind === "video" && ((t.id && !beforeIds.has(t.id)) || (!t.id && !beforeNames.has(t.name))),
+    );
+    mkdirSync(s.output_dir, { recursive: true });
+    const ordered = [...fresh].reverse(); // Flow puts newest first; reverse approximates scene order.
+    const base = Number(s.file_stem.match(/\d+/)?.[0] ?? 1);
+    for (const [i, tile] of ordered.entries()) {
+      step(job, `downloading video ${i + 1} of ${ordered.length}`);
+      const stem = join(s.output_dir, `scene-${String(base + i).padStart(2, "0")}`);
+      if (tile.id) files.push(...(await downloadMedia(page, tile.id, stem, s.download_quality ?? "original")));
+      else files.push(...(await downloadTile(page, tileOf(page, tile), stem, s.download_quality ?? "original")));
+      await pause(page, 1500);
+    }
+  } finally {
+    step(job, "restoring Flow Agent settings");
+    await ensureProjectGrid(page).catch(() => {});
+    await closeAgentSession(page).catch(() => {});
+    await setAgentMode(page, true).catch(() => {});
+    await setAgentSettings(page, "Always").catch(() => {});
+    await setAgentMode(page, false).catch(() => {});
+  }
+
+  const after = await readCredits(page).catch(() => undefined);
+  if (balance !== undefined && after !== undefined) job.credits = balance - after;
+  job.note = [
+    `${files.length} clip(s) downloaded`,
+    agentReply ? `agent said: "${agentReply.slice(0, 260)}"` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if (!files.length) {
+    throw new Error(`Flow Agent finished without creating any downloadable video.${agentReply ? ` It replied: "${agentReply}"` : ""}`);
+  }
+  return files;
+}
+
+// Drives Flow's native Scene Builder (/project/<id>/scene/<uuid>):
+// - create / add_clips: adds project clips into a new or existing scene ("Add to scene" / "Add clip")
+// - extend: triggers Flow's generative Extend on a clip/scene to lengthen it seamlessly
+// - jump_to: triggers Flow's Jump To transition/bridge generation in Scene Builder
+// - download: exports the stitched scene MP4 via "Download scene"
+export async function runSceneAction(job: Job): Promise<string[]> {
+  const state = await getFlowState();
+  if (!state.signedIn || !state.inProject) throw new Error(state.hint);
+  const page = await getFlowPage();
+  const s = job.params;
+  const action = s.scene_action ?? "create";
+  const balance = await readCredits(page).catch(() => undefined);
+  const files: string[] = [];
+
+  const openNamedScene = async (sceneTitle: string): Promise<FlowAsset> => {
+    await ensureProjectGrid(page);
+    const matches = (a: FlowAsset) => a.kind === "scene" && a.name.toLowerCase().startsWith(sceneTitle.toLowerCase());
+    const found = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
+    if (!found) throw new Error(`No scene whose title starts with "${sceneTitle}". Use flow_assets with kind "scene" to list scenes.`);
+    const tile = tileOf(page, found);
+    await hoverTile(page, tile);
+    const box = await tile.boundingBox();
+    if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    else await tile.click();
+    await page.waitForURL(/\/scene\//, { timeout: 30_000 });
+    await pause(page, 2500);
+    return found;
+  };
+
+  const waitForSceneRender = async (label: string) => {
+    const deadline = Date.now() + VIDEO_TIMEOUT_MS;
+    let seenProgress = false;
+    for (;;) {
+      await pause(page, 3000);
+      const text = await page.locator("main").first().innerText().catch(() => "");
+      const pct = text.match(/(\d+)%/)?.[0];
+      job.progress = pct ? `${label}: ${pct}` : label;
+      if (pct) seenProgress = true;
+      else if (seenProgress) break;
+      const failure = text.split("\n").find((l) => FAILURE_TEXT.test(l));
+      if (!pct && failure && Date.now() > deadline - VIDEO_TIMEOUT_MS + 15_000) {
+        throw new Error(`Flow reported a failure during ${label}: ${failure.slice(0, 300)}`);
+      }
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for Flow to finish ${label}.`);
+    }
+    job.progress = undefined;
+  };
+
+  if (action === "download") {
+    if (!s.scene_name) throw new Error("Pass `scene` (the scene's title) to download a scene.");
+    await ensureProjectGrid(page);
+    const matches = (a: FlowAsset) => a.kind === "scene" && a.name.toLowerCase().startsWith(s.scene_name!.toLowerCase());
+    const found = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
+    if (!found) throw new Error(`No scene whose title starts with "${s.scene_name}". Use flow_assets with kind "scene" to list scenes.`);
+    mkdirSync(s.output_dir, { recursive: true });
+    return downloadScene(page, found, join(s.output_dir, s.file_stem));
+  }
+
+  if (action === "create" || action === "add_clips") {
+    const clips = s.scene_clips ?? [];
+    if (!clips.length) throw new Error("Pass `clips` (titles of videos in the Flow project) to add to the scene.");
+    await ensureProjectGrid(page);
+
+    if (action === "add_clips" && s.scene_name) {
+      await openNamedScene(s.scene_name);
+      for (const [i, clipName] of clips.entries()) {
+        step(job, `adding clip ${i + 1} of ${clips.length} ("${clipName}") to scene`);
+        const addClip = page.getByRole("button", { name: /^add clip$/i }).first();
+        if (!(await addClip.isVisible().catch(() => false))) {
+          throw new Error(`Flow's scene view did not show an "Add clip" button while adding "${clipName}".`);
+        }
+        await attachAsset(page, addClip, clipName);
+        await pause(page, 1200);
+      }
+    } else {
+      // Create a new scene from the first clip via tile menu -> "Add to scene", then add any remaining clips inside Scene Builder.
+      const firstTitle = clips[0];
+      const matches = (a: FlowAsset) => a.kind === "video" && a.name.toLowerCase().startsWith(firstTitle.toLowerCase());
+      const firstClip = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
+      if (!firstClip) throw new Error(`No video whose title starts with "${firstTitle}". Use flow_assets to list titles.`);
+      step(job, `adding "${firstClip.name}" to a new scene`);
+      const tile = tileOf(page, firstClip);
+      await hoverTile(page, tile);
+      const more = tile.getByRole("button", { name: "More options" });
+      if (await more.isVisible().catch(() => false)) await more.click();
+      else await tile.click({ button: "right" });
+      const addToScene = page.getByRole("menuitem", { name: /add to scene/i }).first();
+      if (!(await addToScene.isVisible({ timeout: 5000 }).catch(() => false))) {
+        const items = await page.locator('[role="menuitem"]').evaluateAll((ms) => ms.map((m) => (m.textContent ?? "").replace(/\s+/g, " ").trim()));
+        await page.keyboard.press("Escape").catch(() => {});
+        throw new Error(`Tile menu has no "Add to scene". It offered: ${items.join(" | ") || "nothing"}.`);
+      }
+      await addToScene.click();
+      await pause(page, 1500);
+      // If Flow shows a "New scene" submenu item or dialog, pick it.
+      const newSceneItem = page.getByRole("menuitem", { name: /new scene/i }).or(page.getByRole("button", { name: /new scene/i })).first();
+      if (await newSceneItem.isVisible({ timeout: 2500 }).catch(() => false)) {
+        await newSceneItem.click();
+        await pause(page, 2000);
+      }
+      // If not already inside /scene/, open the newest scene tile at the top of the grid.
+      if (!page.url().includes("/scene/")) {
+        await ensureProjectGrid(page);
+        const newestScene = (await scanGrid(page, (assets) => assets.some((a) => a.kind === "scene"))).find((a) => a.kind === "scene");
+        if (newestScene) {
+          const st = tileOf(page, newestScene);
+          await hoverTile(page, st);
+          await st.click();
+          await page.waitForURL(/\/scene\//, { timeout: 20_000 }).catch(() => {});
+          await pause(page, 2000);
+        }
+      }
+      if (s.scene_name && page.url().includes("/scene/")) {
+        const titleBox = page.getByRole("textbox", { name: /editable text|scene name|title/i }).first();
+        if (await titleBox.isVisible().catch(() => false)) {
+          await titleBox.fill(s.scene_name).catch(() => {});
+          await titleBox.press("Enter").catch(() => {});
+          await pause(page, 800);
+        }
+      }
+      for (let i = 1; i < clips.length; i++) {
+        step(job, `adding clip ${i + 1} of ${clips.length} ("${clips[i]}") to scene`);
+        const addClip = page.getByRole("button", { name: /^add clip$/i }).first();
+        if (!(await addClip.isVisible().catch(() => false))) {
+          throw new Error(`Could not find "Add clip" in Scene Builder for "${clips[i]}".`);
+        }
+        await attachAsset(page, addClip, clips[i]);
+        await pause(page, 1200);
+      }
+    }
+
+    if (s.scene_download && page.url().includes("/scene/")) {
+      step(job, "exporting stitched scene");
+      await useOwnDownloadDir(page);
+      const before = downloadsNow();
+      await page.getByRole("button", { name: "Download scene", exact: true }).click();
+      const file = await waitForDownloadedFile(page, before, 600_000);
+      mkdirSync(s.output_dir, { recursive: true });
+      const target = join(s.output_dir, `${s.file_stem}${extensionOf(file)}`);
+      renameSync(file, target);
+      files.push(target);
+    }
+
+    const doneBtn = page.getByRole("button", { name: /^done editing scene$|^back button to go to previous page$/i }).first();
+    if (await doneBtn.isVisible().catch(() => false)) await doneBtn.click().catch(() => {});
+    await ensureProjectGrid(page).catch(() => {});
+    job.note = `Scene Builder updated with ${clips.length} clip(s)${s.scene_name ? ` ("${s.scene_name}")` : ""}`;
+    return files;
+  }
+
+  // Native "Extend" or "Jump To" in Scene Builder / Clip Edit view.
+  const controlName = action === "extend" ? "Extend" : "Jump To";
+  const controlRe = action === "extend" ? /^extend(\s+(clip|shot|video))?$/i : /^jump\s*to(\s+\.{3})?$/i;
+
+  if (s.scene_name) {
+    await openNamedScene(s.scene_name);
+  } else if (s.scene_clips?.length) {
+    await ensureProjectGrid(page);
+    const clipTitle = s.scene_clips[0];
+    const matches = (a: FlowAsset) => a.kind === "video" && a.name.toLowerCase().startsWith(clipTitle.toLowerCase());
+    const found = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
+    if (!found) throw new Error(`No video whose title starts with "${clipTitle}". Use flow_assets to list titles.`);
+    const tile = tileOf(page, found);
+    await tile.scrollIntoViewIfNeeded();
+    await tile.click();
+    await page.waitForURL(/\/(edit|scene)\//, { timeout: 20_000 });
+    await pause(page, 2500);
+  } else {
+    throw new Error(`Pass either \`scene\` (scene title) or \`clips: ["<video title>"]\` for Scene Builder ${controlName}.`);
+  }
+
+  // Look directly for Extend / Jump To button, or inside Scene Builder's "+" / "Add" menu.
+  let actionControl = page.getByRole("button", { name: controlRe }).or(page.getByRole("menuitem", { name: controlRe })).first();
+  if (!(await actionControl.isVisible().catch(() => false))) {
+    const plus = page.getByRole("button", { name: /add\s*(clip|shot|to scene)|^\+$|more options/i }).last();
+    if (await plus.isVisible().catch(() => false)) {
+      await plus.click({ timeout: 5000 }).catch(() => {});
+      await pause(page, 700);
+      actionControl = page.getByRole("menuitem", { name: controlRe }).or(page.getByRole("button", { name: controlRe })).first();
+    }
+  }
+  if (!(await actionControl.isVisible().catch(() => false))) {
+    const visible = await page
+      .locator("button, [role='menuitem']")
+      .evaluateAll((els) =>
+        els
+          .filter((e) => (e as HTMLElement).offsetParent !== null)
+          .map((e) => (e.getAttribute("aria-label") || e.textContent || "").replace(/\s+/g, " ").trim())
+          .filter(Boolean),
+      )
+      .catch(() => []);
+    await page.keyboard.press("Escape").catch(() => {});
+    throw new Error(
+      `Flow's Scene Builder did not show a "${controlName}" control in this view. Visible controls: ${[...new Set(visible)].slice(0, 20).join(" | ") || "none"}.`,
+    );
+  }
+  await actionControl.click({ timeout: 8000 });
+  await pause(page, 1000);
+
+  if (s.prompt.trim()) {
+    const box = page.locator(".ProseMirror, textarea").last();
+    await box.waitFor({ state: "visible", timeout: 10_000 });
+    await box.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type(s.prompt.replace(/\s*\n+\s*/g, " ").trim(), { delay: 8 });
+    await pause(page, 500);
+  }
+
+  const submit = page.getByRole("button", { name: /start generation|generate|extend|jump to|submit/i }).last();
+  if (!(await submit.isVisible().catch(() => false)) || !(await submit.isEnabled().catch(() => false))) {
+    throw new Error(`Flow did not enable the submit button for Scene Builder "${controlName}".`);
+  }
+  const before = await mediaIds(page).catch(() => [] as string[]);
+  await submit.click();
+  await waitForSceneRender(controlName);
+
+  if (s.scene_download !== false) {
+    mkdirSync(s.output_dir, { recursive: true });
+    if (page.url().includes("/scene/")) {
+      const dlSceneBtn = page.getByRole("button", { name: "Download scene", exact: true });
+      if (await dlSceneBtn.isVisible().catch(() => false)) {
+        step(job, "exporting stitched scene");
+        await useOwnDownloadDir(page);
+        const dlBefore = downloadsNow();
+        await dlSceneBtn.click();
+        const file = await waitForDownloadedFile(page, dlBefore, 600_000);
+        const target = join(s.output_dir, `${s.file_stem}${extensionOf(file)}`);
+        renameSync(file, target);
+        files.push(target);
+      }
+    }
+    if (!files.length) {
+      const back = page.getByRole("button", { name: /^done editing scene$|^back button to go to previous page$/i }).first();
+      if (await back.isVisible().catch(() => false)) await back.click().catch(() => {});
+      await pause(page, 2000);
+      await ensureProjectGrid(page);
+      const fresh = await waitForNewMedia(page, before, 1, 90_000, job, "video").catch(() => [] as string[]);
+      if (fresh.length) files.push(...(await downloadMedia(page, fresh[0], join(s.output_dir, s.file_stem), s.download_quality ?? "original")));
+    }
+  }
+
+  const back = page.getByRole("button", { name: /^done editing scene$|^back button to go to previous page$/i }).first();
+  if (await back.isVisible().catch(() => false)) await back.click().catch(() => {});
+  await ensureProjectGrid(page).catch(() => {});
+  const after = await readCredits(page).catch(() => undefined);
+  if (balance !== undefined && after !== undefined) job.credits = balance - after;
+  job.note = `Scene Builder ${controlName} completed${files.length ? ` · saved ${files.length} file(s)` : ""}`;
+  return files;
 }
