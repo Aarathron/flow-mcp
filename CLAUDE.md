@@ -742,3 +742,28 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   scene), tile menu and the Download submenu (1K/2K; 4K disabled). The left menu of a project with no videos or
   uploads shows no Videos/Uploads entries, plus a new `Create tool`. Checked with a test MCP: lengths quoted 21
   (Omni 1.2 7 s 720p), 14 (12 s 360p) and 10 (Omni 1.1 6 s) with max_credits 0, and a free image made end to end; then a 5-image agent batch (5 of 5 from the agent, in order, agent off and confirm back on Always afterwards, 0 credits) and one paid Omni 1.2 Flash clip, 3 s at 360p for 3 credits (the user's OK): 360x640, 3.0 s with sound, clean at 8 frames a second.
+- AGENT SIDE PANEL (mapped live 2026-11-30, nothing spent): a project can now open with the agent as a chat side panel
+  (`flow-agent-panel`: "Untitled session", session history, its own prompt box and Start generation). That layout
+  removes the inline composer and its `Flow Agent` switch, so every job timed out waiting for the switch. The panel's
+  `Close` (icon right_panel_close) brings the composer back; "Use side panel" in the composer reopens it, and Flow
+  remembers the choice. closeAgentSidePanel runs in ensureProjectGrid and in setAgentMode's loop. Verified up to
+  submission (panel closed, switch found), not yet by a finished image.
+- "UNUSUAL ACTIVITY" REFUSALS (2026-11-30, install on a Linux server at a Hetzner data centre, Xvfb + VNC, brand-new
+  profile): read-only tools all worked, but Google refused EVERY generation from the first one - a still
+  (flow_generate), a character portrait (flow_character describe) and an image edit. Each became an ordinary
+  `flow-error-tile`: `.error-title` "Failed", `.error-message-text` "We noticed some unusual activity. Note that browser
+  extensions that modify the page may cause issues. Please visit the Help Center for more information.",
+  `.disclaimer-message` "You have not been charged for this generation.", buttons Retry / Reuse prompt / Delete (read
+  from the live tiles). Cause not proven: the IP, the virtual display and the new profile all differ from the Mac setup
+  (README lists macOS and Windows only). It is not a policy refusal, and pressing Retry only adds flagged requests on
+  the user's account, so GOOGLE_REFUSAL (queue.ts) now throws at once in waitForNewMedia, stops the agent's re-asks
+  and the one-by-one route, and cancels the rest of the queue (flow_retry restarts those jobs). Not covered: the edit,
+  continue and character-edit waits (the FAILURE_TEXT loops) still say only "Failed" - they never retry, but the reason
+  is lost. The guard's queue side is unit-checked; the flow.ts side has not met a live refusal yet. Never try to get past
+  it (proxies, stealth flags, "warming" a profile): run flow-mcp on the user's own computer.
+- STDIN CLOSE ENDS THE SERVER (2026-11-30): an owner orphaned by a crashed app kept port 8787 and the Flow tab, and every
+  later session quietly became its client, running the old build. index.ts now exits when stdin ends, after the running
+  generation and any tool call still at work outside the queue (10 minute cap); queued jobs never start. Chrome stays open.
+- npm install on Linux fails while onnxruntime-node (from kokoro-js) downloads CUDA; `npm install
+  --onnxruntime-node-install-cuda=skip` works. ffprobe must be on PATH (or FLOW_MCP_FFPROBE): without it the errors say
+  "ffmpeg is not installed".

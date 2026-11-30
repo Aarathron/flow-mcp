@@ -608,6 +608,11 @@ export const VOICES = [
 const BUSY = "A generation is running in the Flow tab. Wait for it to finish (flow_wait), then retry.";
 
 export class LocalCore implements Core {
+  // True while a generation is in the Flow tab. A getter, not a method, so server.ts's /api/<method> never exposes it.
+  get busy(): boolean {
+    return this.queue.busy;
+  }
+
   private queue: JobQueue = new JobQueue(async (job) => {
     const { chain_from, reference_from } = job.params;
     if (reference_from) {
