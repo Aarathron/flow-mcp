@@ -35,8 +35,15 @@ const WAIT_MS = Math.max(5_000, PATIENCE_MS - 5_000);
 type Task = { task_id: string; tool: string; started: string; status: "running" | "done" | "failed"; result?: unknown; error?: string };
 const tasks = new Map<string, Task>();
 
+// Tool calls still at work (music, characters, downloads...), which the queue does not see; shutdown waits for them too.
+let inflight = 0;
 const patient = async (tool: string, work: Promise<unknown>): Promise<unknown> => {
-  const task: Task = { task_id: `task-${randomUUID().slice(0, 8)}`, tool, started: new Date().toISOString(), status: "running" };
+  inflight++;
+  work.then(
+    () => inflight--,
+    () => inflight--,
+  );
+  const task: Task ={ task_id: `task-${randomUUID().slice(0, 8)}`, tool, started: new Date().toISOString(), status: "running" };
   const settled = work.then(
     (result) => {
       task.status = "done";
@@ -436,3 +443,23 @@ server.registerTool(
 );
 
 await server.connect(new StdioServerTransport());
+
+// An MCP app ends a session by closing our stdin; a signal comes later, if at all. A crashed or force-quit app never
+// sends one, and the Studio server's listener (plus the CDP socket) kept this process alive: the orphan held port 8787
+// and the Flow tab, and every later session quietly became its client, running the old build (2026-11-30). So stdin
+// closing ends the process - after the work in hand: a queued generation that is running, or any tool call still at
+// work outside the queue (music, characters, downloads), so a paid clip or track is not left in Flow undownloaded
+// (capped at 10 minutes). Jobs still queued never start: the queue pauses at least 25 s between generations (unless
+// FLOW_MCP_PAUSE_MIN_S lowers it), and this checks every second. A client process owns no work and exits at once.
+// Chrome is left open; it is the user's window, not ours.
+const DRAIN_MS = 10 * 60_000;
+let closing = false;
+const shutdown = async () => {
+  if (closing) return;
+  closing = true;
+  const until = Date.now() + DRAIN_MS;
+  while (role !== "client" && (local.busy || inflight > 0) && Date.now() < until) await new Promise((r) => setTimeout(r, 1000));
+  process.exit(0);
+};
+process.stdin.once("end", shutdown);
+process.stdin.once("close", shutdown);

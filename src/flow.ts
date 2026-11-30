@@ -3,7 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import type { Locator, Page } from "playwright-core";
 import { FLOW_URL, HOME_DIR, getFlowPage, inEnglish } from "./chrome.js";
-import type { DownloadQuality, EditRegion, Job } from "./queue.js";
+import { GOOGLE_REFUSAL, refusedByGoogle, type DownloadQuality, type EditRegion, type Job } from "./queue.js";
 import { extractZip } from "./platform.js";
 import { cameraControlById } from "./techniques.js";
 
@@ -65,6 +65,20 @@ async function clearBackdrops(page: Page): Promise<void> {
 
 // The agent's switch was renamed "Agent" -> "Flow Agent" (seen 2026-11-21); either name, and nothing else, is it.
 const agentToggle = (page: Page) => page.getByRole("button", { name: /^(Flow )?Agent$/ });
+
+// Since 2026-11-30 a project can open with the agent as a chat side panel (`flow-agent-panel`: "Untitled session",
+// session history, a prompt box with its own Start generation). That layout removes the inline composer and its Flow
+// Agent switch, so every job timed out waiting for the switch - and a job that only needs Start generation would have
+// typed into the agent's chat instead. The panel's Close (icon right_panel_close) brings the composer back; the
+// composer's "Use side panel" reopens it, and Flow remembers the choice. Mapped live 2026-11-30, nothing spent.
+// Best effort: never throws, so callers that tolerate a missing grid keep doing so.
+async function closeAgentSidePanel(page: Page): Promise<void> {
+  if (await agentToggle(page).isVisible().catch(() => false)) return;
+  const close = page.locator("flow-agent-panel").getByRole("button", { name: "Close", exact: true });
+  if (!(await close.isVisible().catch(() => false))) return;
+  await close.click({ timeout: 5000 }).catch(() => {});
+  await agentToggle(page).waitFor({ state: "visible", timeout: 8000 }).catch(() => {});
+}
 
 // The agent's own image model, set to the newest Nano Banana like single images. Best effort: a batch never fails over it.
 // Since 2026-11-21 it is a radio group "Model" inside the "Image defaults" sub-panel (radios "🍌 Nano Banana 2.1" ...).
@@ -307,6 +321,7 @@ async function waitForNewMedia(page: Page, before: string[], count: number, time
         : " Retrying the same prompt will not change that.";
       throw new Error(`Flow refused this generation on policy grounds: "${reason}" Nothing was charged.${hint}`);
     }
+    if (GOOGLE_REFUSAL.test(reason)) throw new Error(refusedByGoogle(reason));
     if (retriesLeft > 0) {
       retriesLeft--;
       if (job) job.progress = "Flow failed, retrying";
@@ -1201,6 +1216,7 @@ async function ensureProjectGrid(page: Page): Promise<void> {
   await showAllMedia(page, true);
   await pause(page, 800);
   await scrollToTop(page);
+  await closeAgentSidePanel(page);
 }
 
 // Drives one generation in the Flow tab and returns the downloaded file paths.
@@ -1967,6 +1983,7 @@ async function setAgentMode(page: Page, on: boolean): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     await clearBackdrops(page);
     await closeAgentSettings(page);
+    await closeAgentSidePanel(page);
     if (((await agent.getAttribute("aria-pressed").catch(() => null)) === "true") === on) return;
     await agent.click({ timeout: 8000 }).catch((err: Error) => {
       const lines = err.message.split("\n").map((l) => l.trim());
@@ -2104,6 +2121,8 @@ interface RoundOutcome {
   failedTiles: number;
   // What the agent wrote back, when it drew nothing (it answers in text instead of generating).
   reply?: string;
+  // Flow's words when a failed tile was Google's "unusual activity" refusal (GOOGLE_REFUSAL).
+  refused?: string;
 }
 
 // Scenes per request to Flow's agent. 17 and 20 worked; 30 and 39 came back with nothing drawn (2026-11-07).
@@ -2214,6 +2233,8 @@ async function agentRound(
   const failedTiles = await retryNewErrorTiles(page, before, true)
     .then((r) => r.errors)
     .catch(() => 0);
+  const reason = failedTiles ? await errorReason(page) : "";
+  const refused = GOOGLE_REFUSAL.test(reason) ? reason : undefined;
   const fresh = (await scanGrid(page)).filter((t) => t.id && !before.has(t.id) && !beforeNames.has(t.name) && t.kind === "image");
   if (!fresh.length) {
     // Nothing drawn: keep what the agent wrote instead, so the reason reaches the user rather than a silent retry.
@@ -2224,7 +2245,7 @@ async function agentRound(
       .join(" ")
       .slice(0, 600);
     await closeAgentSession(page);
-    return { produced: 0, timedOut, failedTiles, reply: reply || undefined };
+    return { produced: 0, timedOut, failedTiles, refused, reply: reply || undefined };
   }
 
   // Tiles finish in any order and the agent rewords prompts, so each image is matched back to its scene by the
@@ -2275,7 +2296,7 @@ async function agentRound(
     done.add(scene);
     produced++;
   }
-  return { produced, timedOut, failedTiles };
+  return { produced, timedOut, failedTiles, refused };
 }
 
 // Hands a whole multi-scene script to Flow's own agent, which generates every image in parallel (seconds instead
@@ -2415,6 +2436,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
   let agentRetries = 0;
   let agentProblem = "";
   let collectionProblem = "";
+  let refusal = "";
   try {
     // References are uploaded once with readable names (the agent sees them), before Agent mode hides the upload menu.
     if (s.agent_refs?.length && !s.agent_ref_assets?.length) {
@@ -2444,6 +2466,11 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
         const out = await agentRound(page, job, scenes, chunk, round > 0, files, done);
         agentTimedOut ||= out.timedOut;
         failedTiles = out.failedTiles;
+        if (out.refused) {
+          // Google's abuse checks refused tiles: asking again, or one by one, only adds flagged requests.
+          refusal = out.refused;
+          break rounds;
+        }
         if (!out.produced) {
           // The agent drew nothing for a whole request: stop asking it, and never quietly switch to one by one.
           if (!done.size) agentProblem = `it drew nothing${out.reply ? `; it said: "${out.reply}"` : ""}.`;
@@ -2471,6 +2498,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
   // Agent mode failing outright is NOT a reason to make the whole batch one image at a time (the user, 2026-11-07:
   // "I always see you creating one by one"). Stop and say why; the one-by-one route is only for the few scenes a
   // working agent dropped.
+  if (refusal && !done.size) throw new Error(refusedByGoogle(refusal));
   if (agentProblem && !done.size) {
     throw new Error(`Flow's agent could not run this batch: ${agentProblem} Nothing was made one by one instead.`);
   }
@@ -2498,9 +2526,9 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
     return picked.length ? picked.map(({ r, k }) => (s.agent_ref_assets?.[k] ? `${ASSET_PREFIX}${s.agent_ref_assets[k]}` : r.image)) : undefined;
   };
   // One by one is only for the odd scene a working agent dropped. More than a few go back as "still failed", and
-  // Retry asks the agent again for just those, in bulk.
+  // Retry asks the agent again for just those, in bulk. After a refusal from Google nothing is re-run at all.
   const MAX_ONE_BY_ONE = 3;
-  if (missing.length > MAX_ONE_BY_ONE) {
+  if (refusal || missing.length > MAX_ONE_BY_ONE) {
     failed.push(...missing.map(numberOf));
     missing.length = 0;
   }
@@ -2525,16 +2553,23 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
       },
     };
     let ok = false;
-    for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+    for (let attempt = 0; attempt < 2 && !ok && !refusal; attempt++) {
       if (attempt || n) await pause(page, 8000);
       try {
         files.push(...(await runGeneration(single)));
         ok = true;
-      } catch {
-        /* one more attempt, then give up on this scene */
+      } catch (err) {
+        // One more attempt, then give up on this scene - unless Google's abuse checks refused it: then no second
+        // attempt, and the scenes after this one are not sent either.
+        const message = (err as Error).message;
+        if (GOOGLE_REFUSAL.test(message)) refusal = message.match(/^Google refused this generation: "(.*)" Nothing/)?.[1] ?? "unusual activity";
       }
     }
     if (!ok) failed.push(numberOf(i));
+    if (refusal) {
+      failed.push(...missing.slice(n + 1).map(numberOf));
+      break;
+    }
   }
   job.failed_scenes = failed.length ? failed : undefined;
   step(job, "reading the credit balance");
@@ -2544,6 +2579,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
   job.note = [
     // What still needs doing first: the panel shows only the start of a long note.
     failed.length ? `still failed: scene ${failed.join(", ")} (use Retry)` : "",
+    refusal ? `Google refused images as unusual activity ("${refusal}"), so the batch stopped there` : "",
     agentProblem ? `agent mode failed (${agentProblem}), so the images were made one by one` : "",
     agentTimedOut ? "the agent stalled and was stopped" : "",
     `${done.size} of ${scenes.length} scenes came from the agent`,

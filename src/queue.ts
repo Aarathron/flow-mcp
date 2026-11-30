@@ -2,6 +2,16 @@ import { randomUUID } from "node:crypto";
 
 export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
+// Google's abuse checks, not the prompt: Flow fails the tile with "We noticed some unusual activity ... You have not
+// been charged" (every submission from a data-centre server with a new browser profile, 2026-11-30). Each retry is one
+// more flagged request on the user's account, so nothing retries it and the rest of the queue is not started.
+export const GOOGLE_REFUSAL = /unusual activity/i;
+export const refusedByGoogle = (reason: string): string =>
+  `Google refused this generation: "${reason}" Nothing was charged. The refusal comes from Google's abuse checks, not ` +
+  `the prompt, so flow-mcp stopped instead of retrying: every retry is another flagged request on your account. Make ` +
+  `one image by hand in Flow before using the tool again. flow-mcp is built to run on your own computer; this was ` +
+  `seen when it ran on a data-centre server.`;
+
 export type DownloadQuality = "original" | "upscaled" | "1080p" | "2k" | "4k" | "gif";
 
 export interface EditRegion {
@@ -130,6 +140,17 @@ export class JobQueue {
     return job;
   }
 
+  // After a refusal from Google's abuse checks, sending the rest of the queue would only add flagged requests. The jobs
+  // stay listed as cancelled, so flow_retry can start any of them once Flow works by hand again.
+  private stopQueued(cause: string): void {
+    for (const j of this.jobs.values()) {
+      if (j.status !== "queued") continue;
+      j.status = "cancelled";
+      j.error = `Not started: Google refused job ${cause} as unusual activity, so the queue stopped. flow_retry runs it later.`;
+      j.finishedAt = new Date().toISOString();
+    }
+  }
+
   cancel(id: string): Job | undefined {
     const job = this.jobs.get(id);
     if (job && job.status === "queued") {
@@ -171,6 +192,8 @@ export class JobQueue {
         }
         job.finishedAt = new Date().toISOString();
         this.lastFinished = Date.now();
+        // A batch can end "done" with some images refused, so the note counts too.
+        if (GOOGLE_REFUSAL.test(`${job.error ?? ""} ${job.note ?? ""}`)) this.stopQueued(job.id);
       }
     } finally {
       this.working = false;
